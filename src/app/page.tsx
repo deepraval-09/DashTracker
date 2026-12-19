@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import Image from "next/image";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -498,9 +499,9 @@ export default function ProtectedHome() {
 
   if (authStatus !== "authenticated" || !user) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[#090909] px-4 text-neutral-100">
+      <main className="flex min-h-dvh items-center justify-center bg-[#090909] pl-[max(1rem,var(--dt-safe-left))] pr-[max(1rem,var(--dt-safe-right))] pt-[calc(1rem_+_var(--dt-safe-top))] pb-[calc(1rem_+_var(--dt-safe-bottom))] text-neutral-100">
         <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[var(--dt-surface)] p-8 text-center">
-          <ShieldCheck size={34} className="mx-auto mb-4 text-neutral-200" aria-hidden="true" />
+          <Image src="/icons/icon-192.png" alt="" width={56} height={56} unoptimized className="mx-auto mb-4 h-14 w-14 rounded-2xl border border-white/10 object-cover" />
           <h1 className="text-xl font-semibold">DashTracker</h1>
           {authStatus === "error" ? (
             <>
@@ -600,22 +601,26 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
 
   // Device-only display preferences. Keep them isolated by Supabase account.
   useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(`dashtracker-mobile-preferences:${accountUserId}`);
-      if (stored) {
-        const preferences = JSON.parse(stored) as Record<string, unknown>;
-        setCompactMode(preferences.compactMode === true);
-        // Adopt the new Inferno look once; users can then select any theme freely.
-        if (preferences.designVersion === 2 && isVisualTheme(preferences.visualTheme)) {
-          setVisualTheme(preferences.visualTheme);
-        } else {
-          setVisualTheme("inferno");
+    // Read browser preferences after mount, outside the synchronous effect body.
+    const loadPreferences = window.setTimeout(() => {
+      try {
+        const stored = window.localStorage.getItem(`dashtracker-mobile-preferences:${accountUserId}`);
+        if (stored) {
+          const preferences = JSON.parse(stored) as Record<string, unknown>;
+          setCompactMode(preferences.compactMode === true);
+          // Adopt the new Inferno look once; users can then select any theme freely.
+          if (preferences.designVersion === 2 && isVisualTheme(preferences.visualTheme)) {
+            setVisualTheme(preferences.visualTheme);
+          } else {
+            setVisualTheme("inferno");
+          }
+          if (typeof preferences.showFinishedToday === "boolean") setShowFinishedToday(preferences.showFinishedToday);
+          if (isPriority(preferences.defaultPriority)) setQuickAddPriority(preferences.defaultPriority);
         }
-        if (typeof preferences.showFinishedToday === "boolean") setShowFinishedToday(preferences.showFinishedToday);
-        if (isPriority(preferences.defaultPriority)) setQuickAddPriority(preferences.defaultPriority);
-      }
-    } catch { /* Storage may be unavailable in private browsing. */ }
-    setSettingsLoaded(true);
+      } catch { /* Storage may be unavailable in private browsing. */ }
+      setSettingsLoaded(true);
+    }, 0);
+    return () => window.clearTimeout(loadPreferences);
   }, [accountUserId]);
 
   useEffect(() => {
@@ -1220,9 +1225,10 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
           <div className="dt-embers absolute inset-0 opacity-50"/>
         </>}
       </div>
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 flex-col overflow-y-auto overscroll-contain border-r border-white/10 bg-[var(--dt-sidebar)]/95 lg:flex">
+      <aside className="fixed inset-y-0 left-[var(--dt-safe-left)] z-40 hidden w-64 flex-col overflow-y-auto overscroll-contain border-r border-white/10 bg-[var(--dt-sidebar)]/95 pt-[var(--dt-safe-top)] pb-[var(--dt-safe-bottom)] lg:flex">
         <div className="flex h-20 items-center gap-3 px-6">
-          <h1 className="text-[22px] font-extrabold tracking-[-.06em] text-white">{APP_NAME}</h1>
+          <Image src="/icons/icon-192.png" alt="" width={44} height={44} unoptimized className="h-11 w-11 shrink-0 rounded-2xl border border-white/10 object-cover shadow-lg shadow-black/20" />
+          <h1 className="min-w-0 text-[22px] font-extrabold tracking-[-.06em] text-white">{APP_NAME}</h1>
         </div>
         <div className="px-4 pt-5">
           <p className="mb-3 px-3 text-[11px] font-semibold uppercase tracking-[0.18em] text-neutral-500">YOUR SPACE</p>
@@ -1255,12 +1261,15 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
       </aside>
 
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center lg:hidden">
+        <div className="fixed inset-0 z-50 flex items-end justify-center pt-[var(--dt-safe-top)] pl-[var(--dt-safe-left)] pr-[var(--dt-safe-right)] lg:hidden">
           <button type="button" aria-label="Close navigation" className="absolute inset-0 bg-black/70"
             onClick={() => setMobileMenuOpen(false)} />
-          <div className="relative max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-t-[30px] border-t border-white/15 bg-[var(--dt-raised)] p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl">
+          <div className="relative max-h-[min(85dvh,calc(100dvh_-_var(--dt-safe-top)))] w-full max-w-lg overflow-y-auto overscroll-contain rounded-t-[30px] border-t border-white/15 bg-[var(--dt-raised)] p-5 pb-[max(1.5rem,var(--dt-safe-bottom))] shadow-2xl">
             <div className="mb-5 flex shrink-0 items-center justify-between">
-              <span className="font-bold">Explore DashTracker</span>
+              <div className="flex min-w-0 items-center gap-3">
+                <Image src="/icons/icon-192.png" alt="" width={40} height={40} unoptimized className="h-10 w-10 shrink-0 rounded-xl border border-white/10 object-cover" />
+                <span className="font-bold">Explore DashTracker</span>
+              </div>
               <button type="button" aria-label="Close menu" onClick={() => setMobileMenuOpen(false)}><X size={21} /></button>
             </div>
             <nav aria-label="All workspace sections" className="grid grid-cols-2 gap-2 pb-3">
@@ -1273,7 +1282,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
                 </button>
               ))}
             </nav>
-            <div className="mt-auto shrink-0 border-t border-white/10 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4">
+            <div className="mt-auto shrink-0 border-t border-white/10 pb-4 pt-4">
               <p className="mb-3 break-all text-xs text-neutral-400">{accountEmail}</p>
               <button type="button" aria-label="Sign out from mobile menu"
                 onClick={() => { setMobileMenuOpen(false); void onSignOut(); }}
@@ -1287,12 +1296,12 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
         </div>
       )}
 
-      <div className="relative z-10 lg:pl-64">
-        <header className="sticky top-0 z-30 border-b border-white/[0.055] bg-[var(--dt-bg)]/85 px-4 backdrop-blur-2xl sm:px-8">
+      <div className="relative z-10 lg:pl-[calc(16rem_+_var(--dt-safe-left))]">
+        <header className="sticky top-0 z-30 border-b border-white/[0.055] bg-[var(--dt-bg)]/85 pl-[max(1rem,var(--dt-safe-left))] pr-[max(1rem,var(--dt-safe-right))] pt-[var(--dt-safe-top)] backdrop-blur-2xl sm:pl-[max(2rem,var(--dt-safe-left))] sm:pr-[max(2rem,var(--dt-safe-right))]">
           <div className="mx-auto flex h-[76px] max-w-7xl items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
-              <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-[17px] border border-[var(--accent)]/20 bg-[var(--dt-raised)] text-[var(--accent)] shadow-[inset_0_1px_0_rgba(255,255,255,.12)]">
-                <Activity size={22} strokeWidth={2.25}/>
+              <div className="relative h-11 w-11 shrink-0">
+                <Image src="/icons/icon-192.png" alt="" width={44} height={44} unoptimized className="h-11 w-11 rounded-[15px] border border-white/10 object-cover shadow-lg shadow-black/20" />
                 <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-[3px] border-[var(--dt-bg)] bg-[var(--accent)]"/>
               </div>
               <div className="min-w-0">
@@ -1312,7 +1321,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
           </div>
         </header>
 
-        <main className="relative mx-auto max-w-7xl px-4 pb-36 pt-5 sm:px-8 sm:pt-9 lg:pb-12">
+        <main className="relative mx-auto max-w-7xl pl-[max(1rem,var(--dt-safe-left))] pr-[max(1rem,var(--dt-safe-right))] pb-[calc(9rem_+_var(--dt-safe-bottom))] pt-5 sm:pl-[max(2rem,var(--dt-safe-left))] sm:pr-[max(2rem,var(--dt-safe-right))] sm:pt-9 lg:pb-[calc(3rem_+_var(--dt-safe-bottom))]">
           {authError && <p role="alert" className="mb-5 rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-sm text-neutral-200">{authError}</p>}
           {section === "dashboard" ? (
             <div className="space-y-5 sm:space-y-7 dt-enter">
@@ -1378,7 +1387,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
                   ) : (
                     <div className="relative flex min-h-[202px] flex-col justify-between sm:min-h-[232px]">
                       <div className="flex items-center justify-between"><span className="rounded-full border border-[var(--accent)]/25 bg-[var(--accent)]/10 px-3 py-1.5 text-[11px] font-semibold text-[var(--accent)]">Your schedule</span><CalendarDays size={21} className="text-[var(--accent)]"/></div>
-                      <div className="flex items-center justify-between gap-4"><div><p className="text-xs text-neutral-400">ON YOUR CALENDAR</p><h3 className="mt-2 text-5xl font-black tracking-[-.07em]">{eventsLoaded ? String(todayEvents.length).padStart(2,"0") : "—"}</h3><p className="mt-2 text-xs text-neutral-400">Events on today's schedule</p></div><div className="grid h-28 w-28 grid-cols-3 gap-2 rounded-[26px] border border-white/10 bg-black/20 p-3 sm:h-36 sm:w-40">{Array.from({length:9},(_,i)=><span key={i} className={`rounded-lg ${i===4?"bg-[var(--accent)] shadow-[0_0_18px_var(--accent-glow)]":"bg-white/10"}`}/>)}</div></div>
+                      <div className="flex items-center justify-between gap-4"><div><p className="text-xs text-neutral-400">ON YOUR CALENDAR</p><h3 className="mt-2 text-5xl font-black tracking-[-.07em]">{eventsLoaded ? String(todayEvents.length).padStart(2,"0") : "—"}</h3><p className="mt-2 text-xs text-neutral-400">Events on today&apos;s schedule</p></div><div className="grid h-28 w-28 grid-cols-3 gap-2 rounded-[26px] border border-white/10 bg-black/20 p-3 sm:h-36 sm:w-40">{Array.from({length:9},(_,i)=><span key={i} className={`rounded-lg ${i===4?"bg-[var(--accent)] shadow-[0_0_18px_var(--accent-glow)]":"bg-white/10"}`}/>)}</div></div>
                       <button type="button" onClick={() => navigate("calendar")} className="mt-4 inline-flex min-h-11 w-fit items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-bold text-[var(--dt-on-accent)]">Open calendar <ArrowRight size={15}/></button>
                     </div>
                   )}
@@ -1430,7 +1439,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
                   </section>
                 </div>
                 <section className="dt-glass-card rounded-[27px] p-5 sm:p-6" aria-label="Today's schedule">
-                  <div className="mb-5 flex items-center justify-between gap-3"><div><h3 className="text-[17px] font-bold tracking-tight">Coming up</h3><p className="mt-1 text-xs text-neutral-500">Today's schedule</p></div><button type="button" onClick={() => navigate("calendar")} className="min-h-10 text-xs font-semibold text-[var(--accent)]">Open <ArrowRight size={14} className="inline" /></button></div>
+                  <div className="mb-5 flex items-center justify-between gap-3"><div><h3 className="text-[17px] font-bold tracking-tight">Coming up</h3><p className="mt-1 text-xs text-neutral-500">Today&apos;s schedule</p></div><button type="button" onClick={() => navigate("calendar")} className="min-h-10 text-xs font-semibold text-[var(--accent)]">Open <ArrowRight size={14} className="inline" /></button></div>
                   {!eventsLoaded ? <p className="text-sm text-neutral-500">Loading events...</p> : todayEvents.length === 0 ? <div className="rounded-2xl border border-dashed border-white/[0.14] p-6 text-center"><CalendarDays size={25} className="mx-auto text-[var(--accent)]"/><p className="mt-3 text-sm font-medium">Nothing scheduled</p></div> : <div className="space-y-2">{todayEvents.map(event=><div key={event.id} className="dt-dashboard-card rounded-2xl border border-white/[0.08] bg-[var(--dt-raised)] px-4 py-3"><p className="text-[11px] font-semibold text-[var(--accent)]">{event.time || "All day"}</p><p className="mt-1.5 text-sm font-medium">{event.title}</p></div>)}</div>}
                   <button type="button" onClick={() => navigate("calendar")} className="mt-5 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)]/10 text-xs font-semibold text-[var(--accent)]"><CalendarPlus size={16}/> Plan your day</button>
                 </section>
@@ -1751,7 +1760,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
         </main>
       </div>
 
-      <nav aria-label="Mobile bottom navigation" className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-3 pb-[max(12px,env(safe-area-inset-bottom))] lg:hidden">
+      <nav aria-label="Mobile bottom navigation" className="pointer-events-none fixed inset-x-0 bottom-0 z-40 pl-[max(0.75rem,var(--dt-safe-left))] pr-[max(0.75rem,var(--dt-safe-right))] pb-[max(12px,var(--dt-safe-bottom))] lg:hidden">
         <div className="dt-dock pointer-events-auto mx-auto grid h-[76px] max-w-[440px] grid-cols-5 items-center gap-0.5 rounded-[26px] px-2 backdrop-blur-2xl">
           {([
             { id: "dashboard" as Section, label: "Home", icon: LayoutDashboard },
@@ -1780,9 +1789,9 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
       </nav>
 
       {quickAddOpen && (
-        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/75 backdrop-blur-sm sm:items-center sm:px-4" onClick={()=>setQuickAddOpen(false)}>
+        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/75 pt-[var(--dt-safe-top)] pl-[var(--dt-safe-left)] pr-[var(--dt-safe-right)] backdrop-blur-sm sm:items-center sm:pl-[max(1rem,var(--dt-safe-left))] sm:pr-[max(1rem,var(--dt-safe-right))] sm:pb-[var(--dt-safe-bottom)]" onClick={()=>setQuickAddOpen(false)}>
           <section role="dialog" aria-modal="true" aria-labelledby="quick-add-heading" onClick={event=>event.stopPropagation()}
-            className="w-full max-w-md rounded-t-[30px] border border-white/15 bg-[var(--dt-raised)] px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-5 shadow-2xl sm:rounded-[28px] sm:p-6">
+            className="max-h-[calc(100dvh_-_var(--dt-safe-top))] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-[30px] border border-white/15 bg-[var(--dt-raised)] px-5 pb-[max(1.5rem,var(--dt-safe-bottom))] pt-5 shadow-2xl sm:max-h-[calc(100dvh_-_var(--dt-safe-top)_-_var(--dt-safe-bottom))] sm:rounded-[28px] sm:p-6">
             <div className="mx-auto mb-5 h-1 w-10 rounded-full bg-white/20 sm:hidden"/>
             <div className="mb-5 flex items-center justify-between"><div><p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-neutral-500">CAPTURE AN IDEA</p><h2 id="quick-add-heading" className="mt-1 text-xl font-bold tracking-tight">Create a task</h2></div><button type="button" onClick={()=>setQuickAddOpen(false)} aria-label="Close quick add" className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/[0.07]"><X size={19}/></button></div>
             <form onSubmit={addQuickTask} className="space-y-4">
