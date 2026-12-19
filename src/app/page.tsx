@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
+import IntelligencePanel from "@/components/intelligence-panel";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -153,6 +154,7 @@ const emptyEventFields: EventFields = { title: "", date: "", time: "", notes: ""
 
 type Section =
   | "dashboard"
+  | "intelligence"
   | "tasks"
   | "calendar"
   | "habits"
@@ -206,6 +208,7 @@ const PRIORITY_WEIGHT: Record<Priority, number> = { low: 1, medium: 2, high: 3 }
 
 const navigation: { id: Section; label: string; icon: LucideIcon }[] = [
   { id: "dashboard", label: "Overview", icon: LayoutDashboard },
+  { id: "intelligence", label: "Intelligence", icon: Sparkles },
   { id: "tasks", label: "My Tasks", icon: ListTodo },
   { id: "calendar", label: "Calendar", icon: CalendarDays },
   { id: "habits", label: "Habits", icon: Flame },
@@ -1352,6 +1355,8 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
+              <button type="button" onClick={() => navigate("intelligence")} aria-label="Open Intelligence" title="Open Intelligence"
+                className={`flex h-11 w-11 items-center justify-center rounded-[16px] border transition ${section === "intelligence" ? "border-[var(--accent)]/40 bg-[var(--accent-glow)] text-[var(--accent)]" : "border-white/[0.09] bg-white/[0.055] text-neutral-300"}`}><Sparkles size={19}/></button>
               <button type="button" onClick={() => navigate("calendar")} aria-label="Open calendar"
                 className="flex h-11 w-11 items-center justify-center rounded-[16px] border border-white/[0.09] bg-white/[0.055] text-neutral-300 transition hover:border-[var(--accent)]/40 hover:text-[var(--accent)] lg:hidden"><Bell size={19}/></button>
               <button type="button" onClick={() => navigate("settings")} aria-label="Open settings"
@@ -1365,7 +1370,10 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
 
         <main className="relative mx-auto max-w-7xl pl-[max(1rem,var(--dt-safe-left))] pr-[max(1rem,var(--dt-safe-right))] pb-[calc(9rem_+_var(--dt-safe-bottom))] pt-5 sm:pl-[max(2rem,var(--dt-safe-left))] sm:pr-[max(2rem,var(--dt-safe-right))] sm:pt-9 lg:pb-[calc(3rem_+_var(--dt-safe-bottom))]">
           {authError && <p role="alert" className="mb-5 rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-sm text-neutral-200">{authError}</p>}
-          {section === "dashboard" ? (
+          <div hidden={section !== "intelligence"}>
+            <IntelligencePanel active={section === "intelligence"} />
+          </div>
+          {section === "intelligence" ? null : section === "dashboard" ? (
             <div className="space-y-5 sm:space-y-7 dt-enter">
               {/* Personal, compact greeting like a native phone app. */}
               <div className="flex items-center justify-between gap-3 py-1">
@@ -1378,6 +1386,13 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
                   <Plus size={21}/><span className="hidden text-sm font-bold sm:inline">New task</span>
                 </button>
               </div>
+
+              <button type="button" onClick={() => navigate("intelligence")}
+                className="dt-interact flex w-full items-center gap-3 rounded-[22px] border border-white/10 bg-[var(--dt-surface)] p-4 text-left hover:border-[var(--accent)]/40">
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px] bg-[var(--accent-glow)] text-[var(--accent)]"><Sparkles size={23}/></span>
+                <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Ask Intelligence</span><span className="mt-1 block text-xs leading-5 text-neutral-400">Think, plan and organize through conversation.</span></span>
+                <ArrowRight size={18} className="shrink-0 text-[var(--accent)]"/>
+              </button>
 
               {/* Slide 1: task overview. Slide 2: habits. Slide 3: schedule. */}
               <section aria-label="Featured dashboard widgets" className="space-y-3">
@@ -1784,7 +1799,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
               </section>
 
             </div>
-          ) : section !== "dashboard" ? (
+          ) : (
             <div className={`${cardClass} p-10 text-center`}>
               <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/10 text-neutral-100">
                 {activeSection && <activeSection.icon size={26} />}
@@ -1798,7 +1813,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
                 Back to dashboard <ArrowRight size={16} />
               </button>
             </div>
-          ) : null}
+          )}
         </main>
       </div>
 
