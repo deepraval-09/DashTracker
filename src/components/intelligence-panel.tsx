@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, Sparkles, Plus, X, ShieldCheck, MessageCircle, BookOpen, Target, Brain, Trash2, Pencil, RefreshCw, ChevronUp, Copy, CheckCircle2, ListTodo } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowRight, Sparkles, Plus, X, ShieldCheck, MessageCircle, BookOpen, Target, Brain, Trash2, Pencil, RefreshCw, ChevronUp, Copy, CheckCircle2, ListTodo, Globe } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
 type Message = { id: string; role: "user" | "assistant"; content: string; sequence?: number };
@@ -65,26 +65,67 @@ function suggestMemory(text: string) {
 }
 
 function inlineText(text: string) {
-  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g).map((part,index) =>
-    part.startsWith("**") && part.endsWith("**") && part.length > 4
-      ? <strong key={index} className="font-semibold text-white">{part.slice(2,-2)}</strong>
-      : part.startsWith("`") && part.endsWith("`") && part.length > 2
-      ? <code key={index} className="rounded bg-white/10 px-1 py-0.5 text-[0.95em]">{part.slice(1,-1)}</code>
-      : part);
+  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g).map((part,index) => {
+    const link = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/);
+    if (link) {
+      try {
+        const url = new URL(link[2]);
+        if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password) {
+          return <a key={index} href={url.href} target="_blank" rel="noopener noreferrer" className="font-medium text-[var(--accent)] underline underline-offset-2 [overflow-wrap:anywhere]">{link[1]} <span className="text-xs text-neutral-400">({url.hostname})</span></a>;
+        }
+      } catch { /* Malformed URLs remain plain text. */ }
+    }
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) return <strong key={index} className="font-semibold text-white">{part.slice(2,-2)}</strong>;
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) return <code key={index} className="rounded bg-white/10 px-1 py-0.5 text-[0.95em]">{part.slice(1,-1)}</code>;
+    return part;
+  });
+}
+function tableCells(line: string) {
+  const clean = line.trim();
+  if (!clean.includes("|")) return [];
+  return clean.replace(/^\|/,"").replace(/\|$/,"").split("|").map(value=>value.trim());
+}
+function formatLines(block: string) {
+  const lines = block.split("\n");
+  const nodes: ReactNode[] = [];
+  for (let i=0;i<lines.length;i++) {
+    const line=lines[i];
+    const headers=tableCells(line);
+    const separator=tableCells(lines[i+1]??"");
+    if(headers.length>1 && separator.length===headers.length && separator.every(cell=>/^:?-{3,}:?$/.test(cell))) {
+      const key=i;
+      const rows:string[][]=[];
+      i++;
+      while(i+1<lines.length) {
+        const cells=tableCells(lines[i+1]);
+        if(cells.length!==headers.length) break;
+        rows.push(cells);
+        i++;
+      }
+      // Internal task identifiers are useful for tools, not the human-facing table.
+      const columns=headers.map((_,index)=>index).filter(index=>!/^task\s+id$/i.test(headers[index].replace(/\*\*/g,"").trim()));
+      nodes.push(<div key={key} className="my-2 max-w-full overflow-x-auto rounded-xl border border-white/10"><table className="w-full min-w-max border-collapse text-left text-xs leading-5">
+        <thead className="bg-white/5 text-neutral-200"><tr>{columns.map(index=><th key={index} scope="col" className="border-b border-white/10 px-3 py-2 font-semibold">{inlineText(headers[index])}</th>)}</tr></thead>
+        <tbody>{rows.map((row,rowIndex)=><tr key={rowIndex} className="border-b border-white/5 last:border-0">{columns.map(index=><td key={index} className="max-w-64 whitespace-normal px-3 py-2 align-top [overflow-wrap:anywhere]">{inlineText(row[index])}</td>)}</tr>)}</tbody>
+      </table></div>);
+      continue;
+    }
+    const heading=line.match(/^#{1,6}\s+(.+)/);
+    const bullet=line.match(/^\s*[-*]\s+(.+)/);
+    const numbered=line.match(/^\s*(\d+[.)])\s+(.+)/);
+    if(heading) nodes.push(<p key={i} className="mt-2 font-semibold text-white">{inlineText(heading[1])}</p>);
+    else if(bullet || numbered) nodes.push(<div key={i} className="flex gap-2"><span aria-hidden="true" className="shrink-0 text-neutral-400">{numbered?numbered[1]:"•"}</span><span className="min-w-0 [overflow-wrap:anywhere]">{inlineText(numbered?numbered[2]:bullet![1])}</span></div>);
+    else nodes.push(<p key={i} className="min-h-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{inlineText(line)}</p>);
+  }
+  return nodes;
 }
 function FormattedReply({ content }: {content:string}) {
-  return <div className="space-y-1.5">{content.split(/(```[\s\S]*?(?:```|$))/g).map((block,index)=>{
+  return <div className="min-w-0 space-y-1.5">{content.split(/(```[\s\S]*?(?:```|$))/g).map((block,index)=>{
     if (block.startsWith("```")) {
       const code = block.replace(/^```[^\n]*\n?/,"").replace(/```$/,"");
       return <pre key={index} className="overflow-x-auto rounded-xl border border-white/10 bg-[var(--dt-field)] p-3 text-xs leading-5"><code>{code}</code></pre>;
     }
-    return <div key={index} className="space-y-1">{block.split("\n").map((line,i)=>{
-      const heading=line.match(/^#{1,6}\s+(.+)/);
-      const bullet=line.match(/^\s*[-*]\s+(.+)/);
-      if(heading) return <p key={i} className="mt-2 font-semibold text-white">{inlineText(heading[1])}</p>;
-      if(bullet) return <div key={i} className="flex gap-2"><span aria-hidden="true">•</span><span className="min-w-0">{inlineText(bullet[1])}</span></div>;
-      return <p key={i} className="min-h-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{inlineText(line)}</p>;
-    })}</div>;
+    return <div key={index} className="min-w-0 space-y-1">{formatLines(block)}</div>;
   })}</div>;
 }
 function ActionCard({action,locked,onResolve}:{action:Action;locked:boolean;onResolve:(id:string,approve:boolean)=>void}) {
@@ -92,7 +133,7 @@ function ActionCard({action,locked,onResolve}:{action:Action;locked:boolean;onRe
   const fields = Object.entries(p).filter(([key,value])=>!["title","task_id","expected_completed"].includes(key) && value!==null && value!=="");
   const status = action.status==="applied"?"Saved":action.status==="rejected"?"Rejected":action.status==="expired"?"Expired":action.status==="conflict"?"Changed — request again":"Awaiting approval";
   return <div className="space-y-2 rounded-2xl border border-white/10 bg-[var(--dt-field)] p-4">
-    <div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[var(--accent)]">{actionNames[action.kind]??"Workspace action"}</p><span className="text-xs text-neutral-400">{status}</span></div>
+    <div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[var(--accent)]">{actionNames[action.kind]??"Workspace action"}</p><span className={`flex items-center gap-1 text-xs ${action.status==="applied"?"text-emerald-400":"text-neutral-400"}`}>{action.status==="applied" && <CheckCircle2 size={14}/>} {status}</span></div>
     <p className="break-words text-sm font-semibold text-white [overflow-wrap:anywhere]">{p.title as string}</p>
     {fields.length>0 && <dl className="max-h-52 space-y-2 overflow-y-auto text-xs leading-5 text-neutral-300">{fields.map(([key,value])=>
       <div key={key}><dt className="font-semibold capitalize text-neutral-400">{key.replace(/_/g," ")}</dt><dd className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{typeof value==="boolean"?(value?"Yes":"No"):value}</dd></div>
@@ -109,6 +150,7 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
   const [messages, setMessages] = useState<Message[]>([]);
   const [actions, setActions] = useState<Action[]>([]);
   const [workspaceEnabled, setWorkspaceEnabled] = useState(false);
+  const [webSearch, setWebSearch] = useState(false);
   const [showResolved, setShowResolved] = useState(false);
   const [chats, setChats] = useState<Conversation[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -311,6 +353,7 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
   async function send(text: string) {
     const content = text.trim();
     if (!content || content.length > 2000 || locked || operationRef.current || abortRef.current) return;
+    if (webSearch && content.length > 400) { setNotice("Keep web searches to 400 characters or turn web search off."); return; }
     const abort = new AbortController();
     abortRef.current = abort;
     const requestId = crypto.randomUUID();
@@ -337,7 +380,7 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
       const response = await fetch("/api/ai/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversationId: id, requestId, content, workspace: workspaceEnabled,
+        body: JSON.stringify({ conversationId: id, requestId, content, workspace: workspaceEnabled, webSearch,
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
         signal: abort.signal,
         cache: "no-store",
@@ -416,6 +459,7 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
       const status=data as string;
       setActions(previous=>previous.map(action=>action.id===id?{...action,status}:action));
       if(status==="applied") {
+        setShowResolved(true);
         const refreshed=await onWorkspaceChanged().catch(()=>false);
         setNotice(refreshed?"Change saved to DashTracker.":"Change saved. Refresh the dashboard if its view is not up to date.");
       } else if(status==="conflict") setNotice("The task changed since this proposal. Nothing was updated. Ask again.");
@@ -470,7 +514,12 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
         <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-[var(--dt-field)] p-3">
           <ListTodo size={19} className="mt-0.5 shrink-0 text-[var(--accent)]"/>
           <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Workspace access</span><span className="mt-1 block text-xs leading-5 text-neutral-400">Include limited tasks, upcoming events, note titles and projects in AI requests. Writes always require approval.</span></span>
-          <input type="checkbox" aria-label="Enable workspace access" checked={workspaceEnabled} disabled={busy||loading} onChange={event=>setWorkspaceEnabled(event.target.checked)} className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent)]"/>
+          <input type="checkbox" aria-label="Enable workspace access" checked={workspaceEnabled} disabled={busy||loading} onChange={event=>{setWorkspaceEnabled(event.target.checked);if(event.target.checked)setWebSearch(false);}} className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent)]"/>
+        </label>
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-[var(--dt-field)] p-3">
+          <Globe size={19} className="mt-0.5 shrink-0 text-[var(--accent)]"/>
+          <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Web search</span><span className="mt-1 block text-xs leading-5 text-neutral-400">Search the internet and get sources. Your current message is sent to Tavily; workspace access is disabled in this mode. Avoid private information.</span></span>
+          <input type="checkbox" aria-label="Enable web search" checked={webSearch} disabled={busy||loading} onChange={event=>{setWebSearch(event.target.checked);if(event.target.checked)setWorkspaceEnabled(false);}} className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent)]"/>
         </label>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <select aria-label="Saved conversations" value={conversationId ?? ""} disabled={locked}
@@ -574,9 +623,9 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
         <form onSubmit={submit} className="border-t border-white/10 p-3 sm:p-4">
           {notice && <p className="mb-2 text-xs leading-5 text-neutral-400">{notice}</p>}
           <div className="flex items-end gap-2 rounded-[20px] border border-white/15 bg-[var(--dt-field)] p-2 focus-within:border-[var(--accent)]/60">
-            <textarea ref={composerRef} aria-label="Message Intelligence" rows={2} maxLength={2000}
+            <textarea ref={composerRef} aria-label="Message Intelligence" rows={2} maxLength={webSearch ? 400 : 2000}
               disabled={!ready || loading} value={draft} onChange={event => setDraft(event.target.value)}
-              placeholder="Tell me anything…" className="max-h-40 min-h-12 min-w-0 flex-1 resize-y bg-transparent px-2 py-2 text-base leading-6 text-white outline-none placeholder:text-neutral-500"
+              placeholder={webSearch ? "Search the web…" : "Tell me anything…"} className="max-h-40 min-h-12 min-w-0 flex-1 resize-y bg-transparent px-2 py-2 text-base leading-6 text-white outline-none placeholder:text-neutral-500"
               onKeyDown={event => {
                 if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -584,17 +633,17 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
                 }
               }}/>
             {busy ? <button type="button" onClick={() => abortRef.current?.abort()} aria-label="Stop response" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/10 text-white"><X size={20}/></button>
-              : <button type="submit" disabled={locked || !draft.trim()} aria-label="Send message" className="dt-touch flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent)] text-[var(--dt-on-accent)] disabled:opacity-30"><ArrowRight size={20}/></button>}
+              : <button type="submit" disabled={locked || !draft.trim() || (webSearch && draft.length > 400)} aria-label="Send message" className="dt-touch flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent)] text-[var(--dt-on-accent)] disabled:opacity-30"><ArrowRight size={20}/></button>}
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-1 px-1 text-[11px] text-neutral-400">
-            <span>{busy ? "Generating response…" : "20 AI attempts per UTC day"}</span><span>{draft.length}/2000</span>
+            <span>{busy ? "Generating response…" : webSearch ? "Web search on · 20 shared AI attempts/day" : "20 AI attempts per UTC day"}</span><span>{draft.length}/{webSearch ? 400 : 2000}</span>
           </div>
         </form>
       </div>
 
       <div className="flex items-start gap-2 px-1 text-xs leading-5 text-neutral-400">
         <ShieldCheck size={16} className="mt-0.5 shrink-0"/>
-        <p>Successful conversations and approved memories are saved in your Supabase account. Recent chat and selected memories are sent to Groq to generate replies. Do not share passwords or sensitive data. Deleting a memory does not erase it from saved conversations; delete those conversations separately. When workspace access is enabled, selected dashboard metadata is also sent to Groq. Turning it off stops new workspace reads, but previously saved chat history can still contain that information. Web search, external apps and reminders are not enabled yet.</p>
+        <p>Successful conversations and approved memories are saved in your Supabase account. Recent chat and selected memories are sent to Groq to generate replies. Do not share passwords or sensitive data. Deleting a memory does not erase it from saved conversations; delete those conversations separately. When workspace access is enabled, selected dashboard metadata is also sent to Groq. Turning it off stops new workspace reads, but previously saved chat history can still contain that information. When web search is on, only your current query is sent to Tavily; results and recent chat context are sent to Groq. Web search and workspace access are mutually exclusive. External apps and reminders are not enabled yet.</p>
       </div>
     </section>
   );
