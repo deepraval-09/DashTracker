@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Image from "next/image";
 import IntelligencePanel from "@/components/intelligence-panel";
 import ReminderInbox from "@/components/reminder-inbox";
+import DailyBriefing from "@/components/daily-briefing";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -1407,12 +1408,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
                 </button>
               </div>
 
-              <button type="button" onClick={() => navigate("intelligence")}
-                className="dt-interact flex w-full items-center gap-3 rounded-[22px] border border-white/10 bg-[var(--dt-surface)] p-4 text-left hover:border-[var(--accent)]/40">
-                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[16px] bg-[var(--accent-glow)] text-[var(--accent)]"><Sparkles size={23}/></span>
-                <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Ask Intelligence</span><span className="mt-1 block text-xs leading-5 text-neutral-400">Think, plan and organize through conversation.</span></span>
-                <ArrowRight size={18} className="shrink-0 text-[var(--accent)]"/>
-              </button>
+              <DailyBriefing userId={accountUserId} onNavigate={navigate} />
 
               {/* Slide 1: task overview. Slide 2: habits. Slide 3: schedule. */}
               <section aria-label="Featured dashboard widgets" className="space-y-3">
