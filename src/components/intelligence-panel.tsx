@@ -1,9 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, Sparkles, Plus, X, ShieldCheck, MessageCircle, BookOpen, Target } from "lucide-react";
+import { ArrowRight, Sparkles, Plus, X, ShieldCheck, MessageCircle, BookOpen, Target, Brain, Trash2, Pencil, RefreshCw, ChevronUp } from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
 
-type Message = { id: string; role: "user" | "assistant"; content: string };
+type Message = { id: string; role: "user" | "assistant"; content: string; sequence?: number };
+type Conversation = { id: string; title: string; updated_at: string };
+type Memory = { id: string; content: string; updated_at: string };
+type Client = ReturnType<typeof createClient>;
+const PAGE_SIZE = 50;
 type StreamEvent = { type: "delta"; text: string } | { type: "done"; truncated?: boolean } | { type: "error"; message: string };
 
 const starters = [
@@ -12,56 +17,270 @@ const starters = [
   { icon: MessageCircle, text: "Help me organize everything on my mind." },
 ];
 
-function makeContext(messages: Message[]) {
-  const selected: { role: Message["role"]; content: string }[] = [];
-  let remaining = 16_000;
-  for (const message of messages.slice(-11).reverse()) {
-    const content = message.content.trim().slice(0, message.role === "user" ? 2000 : 6000);
-    if (!content) continue;
-    if (content.length > remaining) break;
-    selected.unshift({ role: message.role, content });
-    remaining -= content.length;
-  }
-  return selected;
+async function readChats(client: Client, limit = PAGE_SIZE) {
+  const { data, error } = await client.from("dashtracker_ai_conversations")
+    .select("id,title,updated_at").order("updated_at", { ascending: false }).order("id", { ascending: false }).limit(limit + 1);
+  if (error) throw error;
+  return { chats: (data ?? []).slice(0, limit) as Conversation[], hasMore: (data ?? []).length > limit };
+}
+
+async function readMessages(client: Client, conversationId: string, before?: number) {
+  let query = client.from("dashtracker_ai_messages").select("id,role,content")
+    .eq("conversation_id", conversationId).order("id", { ascending: false }).limit(PAGE_SIZE + 1);
+  if (before !== undefined) query = query.lt("id", before);
+  const { data, error } = await query;
+  if (error) throw error;
+  const rows = (data ?? []) as { id: number; role: Message["role"]; content: string }[];
+  return {
+    messages: rows.slice(0, PAGE_SIZE).reverse().map(row => ({ id: String(row.id), sequence: row.id, role: row.role, content: row.content })),
+    hasMore: rows.length > PAGE_SIZE,
+  };
+}
+
+async function readMemories(client: Client) {
+  const { data, error } = await client.from("dashtracker_ai_memories")
+    .select("id,content,updated_at").order("updated_at", { ascending: false }).limit(100);
+  if (error) throw error;
+  return (data ?? []) as Memory[];
+}
+
+// Local, deterministic hints: never silently save a personal fact.
+function suggestMemory(text: string) {
+  const clean = text.trim();
+  if (!clean || clean.length > 500) return "";
+  const explicit = clean.match(/^remember(?: this| that)?[:\s]+([\s\S]+)/i);
+  if (explicit?.[1]?.trim()) return explicit[1].trim();
+  if (/^(my (name|goal|research|project|preference) is|i prefer|i am studying|i'm studying|i am pursuing|i'm pursuing)\b/i.test(clean)) return clean;
+  return "";
 }
 
 export default function IntelligencePanel({ active }: { active: boolean }) {
+  const [supabase] = useState(() => createClient());
   const [messages, setMessages] = useState<Message[]>([]);
+  const [chats, setChats] = useState<Conversation[]>([]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [chatLimit, setChatLimit] = useState(PAGE_SIZE);
+  const [moreChats, setMoreChats] = useState(false);
+  const [olderMessages, setOlderMessages] = useState(false);
+  const [memories, setMemories] = useState<Memory[]>([]);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryDraft, setMemoryDraft] = useState("");
+  const [editingMemory, setEditingMemory] = useState<string | null>(null);
+  const [suggestion, setSuggestion] = useState("");
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState("");
   const abortRef = useRef<AbortController | null>(null);
+  const operationRef = useRef(false);
+  const preserveScroll = useRef(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const locked = busy || loading || !ready;
+
+  useEffect(() => {
+    let alive = true;
+    async function initialize() {
+      try {
+        const [history, personal] = await Promise.all([readChats(supabase), readMemories(supabase)]);
+        const latest = history.chats[0];
+        const thread = latest ? await readMessages(supabase, latest.id) : { messages: [], hasMore: false };
+        if (!alive) return;
+        setChats(history.chats);
+        setMoreChats(history.hasMore);
+        setMemories(personal);
+        setConversationId(latest?.id ?? null);
+        setMessages(thread.messages);
+        setOlderMessages(thread.hasMore);
+        setReady(true);
+      } catch {
+        if (alive) setNotice("Could not load saved chats. Run the Phase 2 SQL and tap Refresh.");
+      } finally {
+        if (alive) setLoading(false);
+      }
+    }
+    void initialize();
+    return () => { alive = false; };
+  }, [supabase]);
 
   useEffect(() => {
     if (active && transcriptRef.current) {
       const node = transcriptRef.current;
-      node.scrollTop = node.scrollHeight;
+      if (preserveScroll.current) preserveScroll.current = false;
+      else node.scrollTop = node.scrollHeight;
     }
   }, [messages, active]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
+  async function refresh() {
+    if (busy || loading || operationRef.current) return;
+    operationRef.current = true;
+    setLoading(true);
+    setNotice("");
+    try {
+      const [history, personal] = await Promise.all([readChats(supabase, chatLimit), readMemories(supabase)]);
+      const selected = conversationId && history.chats.some(chat => chat.id === conversationId)
+        ? conversationId : !ready ? history.chats[0]?.id ?? null : null;
+      const thread = selected ? await readMessages(supabase, selected) : { messages: [], hasMore: false };
+      setChats(history.chats);
+      setMoreChats(history.hasMore);
+      setMemories(personal);
+      setConversationId(selected);
+      setMessages(thread.messages);
+      setOlderMessages(thread.hasMore);
+      setReady(true);
+    } catch {
+      setNotice("Could not refresh your saved data. Please check your connection and retry.");
+    } finally {
+      operationRef.current = false;
+      setLoading(false);
+    }
+  }
+
+  async function openChat(id: string) {
+    if (locked || operationRef.current || id === conversationId) return;
+    if (!id) { clearConversation(); return; }
+    operationRef.current = true;
+    setLoading(true);
+    setNotice("");
+    try {
+      const thread = await readMessages(supabase, id);
+      setConversationId(id);
+      setMessages(thread.messages);
+      setOlderMessages(thread.hasMore);
+      setDraft("");
+      setSuggestion("");
+    } catch {
+      setNotice("Could not open this conversation. Please retry.");
+    } finally {
+      operationRef.current = false;
+      setLoading(false);
+    }
+  }
+
+  async function loadOlder() {
+    const oldest = messages[0]?.sequence;
+    if (locked || operationRef.current || !conversationId || oldest === undefined) return;
+    operationRef.current = true;
+    setLoading(true);
+    try {
+      const earlier = await readMessages(supabase, conversationId, oldest);
+      const previousHeight = transcriptRef.current?.scrollHeight ?? 0;
+      const previousTop = transcriptRef.current?.scrollTop ?? 0;
+      if (earlier.messages.length) {
+        preserveScroll.current = true;
+        setMessages(current => [...earlier.messages, ...current]);
+        requestAnimationFrame(() => {
+          if (transcriptRef.current) transcriptRef.current.scrollTop = previousTop + transcriptRef.current.scrollHeight - previousHeight;
+        });
+      }
+      setOlderMessages(earlier.hasMore);
+    } catch { setNotice("Could not load older messages."); }
+    finally { operationRef.current = false; setLoading(false); }
+  }
+
+  async function loadMoreChats() {
+    if (locked || operationRef.current) return;
+    operationRef.current = true;
+    setLoading(true);
+    try {
+      const limit = chatLimit + PAGE_SIZE;
+      const result = await readChats(supabase, limit);
+      setChats(result.chats);
+      setMoreChats(result.hasMore);
+      setChatLimit(limit);
+    } catch { setNotice("Could not load more conversations."); }
+    finally { operationRef.current = false; setLoading(false); }
+  }
+
+  async function deleteConversation() {
+    if (locked || operationRef.current || !conversationId ||
+      !window.confirm("Delete this conversation and all of its saved messages? Approved memories are separate.")) return;
+    operationRef.current = true;
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.from("dashtracker_ai_conversations").delete()
+        .eq("id", conversationId).select("id").maybeSingle();
+      if (error || !data) throw error ?? new Error("Conversation not found");
+      setChats(previous => previous.filter(chat => chat.id !== conversationId));
+      setConversationId(null);
+      setMessages([]);
+      setOlderMessages(false);
+      setDraft("");
+      setSuggestion("");
+      setNotice("Conversation deleted. Approved memories are unchanged.");
+    } catch { setNotice("Could not delete the conversation. Please retry."); }
+    finally { operationRef.current = false; setLoading(false); }
+  }
+
+  async function saveMemory(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const content = memoryDraft.trim();
+    if (!content || content.length > 500 || locked || operationRef.current) return;
+    if (!editingMemory && memories.length >= 100) { setNotice("Memory limit reached. Delete an old memory first."); return; }
+    operationRef.current = true;
+    setLoading(true);
+    try {
+      const query = editingMemory
+        ? supabase.from("dashtracker_ai_memories").update({ content, updated_at: new Date().toISOString() }).eq("id", editingMemory)
+        : supabase.from("dashtracker_ai_memories").insert({ content });
+      const { data, error } = await query.select("id,content,updated_at").single();
+      if (error || !data) throw error ?? new Error("Memory not saved");
+      setMemories(previous => [data as Memory, ...previous.filter(memory => memory.id !== data.id)]);
+      setEditingMemory(null);
+      setMemoryDraft("");
+      setSuggestion("");
+      setNotice("Memory saved. It can now personalize future replies.");
+    } catch { setNotice("Could not save the memory. Please retry."); }
+    finally { operationRef.current = false; setLoading(false); }
+  }
+
+  async function deleteMemory(id: string) {
+    if (locked || operationRef.current || !window.confirm("Forget this personal memory? Saved conversations are unchanged.")) return;
+    operationRef.current = true;
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.from("dashtracker_ai_memories").delete().eq("id", id).select("id").maybeSingle();
+      if (error || !data) throw error ?? new Error("Memory not found");
+      setMemories(previous => previous.filter(memory => memory.id !== id));
+      if (editingMemory === id) { setEditingMemory(null); setMemoryDraft(""); }
+      setNotice("Memory deleted.");
+    } catch { setNotice("Could not delete this memory. Please retry."); }
+    finally { operationRef.current = false; setLoading(false); }
+  }
+
   async function send(text: string) {
     const content = text.trim();
-    if (!content || content.length > 2000 || abortRef.current) return;
+    if (!content || content.length > 2000 || locked || operationRef.current || abortRef.current) return;
     const abort = new AbortController();
     abortRef.current = abort;
+    const requestId = crypto.randomUUID();
     const user: Message = { id: crypto.randomUUID(), role: "user", content };
     const assistant: Message = { id: crypto.randomUUID(), role: "assistant", content: "" };
-    const next = [...messages, user];
-    setMessages([...next, assistant]);
+    setMessages(previous => [...previous, user, assistant]);
     setDraft("");
     setNotice("");
+    setSuggestion("");
     setBusy(true);
     let received = "";
     let completed = false;
+    let id = conversationId;
+    let truncated = false;
     try {
+      if (!id) {
+        const { data, error } = await supabase.from("dashtracker_ai_conversations")
+          .insert({ title: content.replace(/\s+/g, " ").slice(0, 80) }).select("id,title,updated_at").single();
+        if (error || !data) throw new Error("Could not create a saved conversation. Please retry.");
+        id = data.id as string;
+        setConversationId(id);
+        setChats(previous => [data as Conversation, ...previous]);
+      }
       const response = await fetch("/api/ai/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: makeContext(next) }),
+        body: JSON.stringify({ conversationId: id, requestId, content }),
         signal: abort.signal,
         cache: "no-store",
       });
@@ -83,10 +302,8 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
             setMessages(previous => previous.map(message => message.id === assistant.id ? { ...message, content: current } : message));
           } else if (event.type === "done") {
             completed = true;
-            if (event.truncated) setNotice("Response limit reached. Ask me to continue if needed.");
-          } else if (event.type === "error") {
-            throw new Error(event.message);
-          }
+            truncated = event.truncated === true;
+          } else if (event.type === "error") throw new Error(event.message);
         }
         while (true) {
           const chunk = await reader.read();
@@ -102,14 +319,27 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
         await reader.cancel().catch(() => undefined);
         reader.releaseLock();
       }
-      if (!completed || !received.trim()) throw new Error("The response was incomplete. Please try again.");
+      if (!completed || !received.trim()) throw new Error("The response was incomplete. Refresh history before retrying.");
+      setSuggestion(suggestMemory(content));
+      if (truncated) setNotice("Reply saved. Response limit reached; ask me to continue if needed.");
+      else setNotice("");
+      // Reload persisted rows for pagination and multi-device synchronization.
+      try {
+        const [thread, history] = await Promise.all([readMessages(supabase, id), readChats(supabase, chatLimit)]);
+        setMessages(thread.messages);
+        setOlderMessages(thread.hasMore);
+        setChats(history.chats);
+        setMoreChats(history.hasMore);
+      } catch {
+        setNotice("Reply saved, but the history view could not refresh. Tap Refresh when online.");
+      }
     } catch (error) {
-      if (abort.signal.aborted) setNotice("Response stopped.");
-      else setNotice(error instanceof Error ? error.message : "Something went wrong. Please try again.");
-      if (!received.trim()) {
+      if (!completed) {
         setMessages(previous => previous.filter(message => message.id !== assistant.id && message.id !== user.id));
         setDraft(previous => previous || content);
       }
+      setNotice(abort.signal.aborted ? "Response stopped. Refresh to check whether the turn was saved." :
+        error instanceof Error ? error.message : "Something went wrong. Refresh before retrying.");
     } finally {
       abortRef.current = null;
       setBusy(false);
@@ -122,9 +352,12 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
   }
 
   function clearConversation() {
-    if (abortRef.current) return;
+    if (busy || loading || operationRef.current) return;
+    setConversationId(null);
     setMessages([]);
+    setOlderMessages(false);
     setNotice("");
+    setSuggestion("");
     setDraft("");
   }
 
@@ -140,21 +373,79 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
             <p className="text-xs text-neutral-400">Your personal AI assistant</p>
           </div>
         </div>
-        <button type="button" disabled={busy || !messages.length} onClick={clearConversation}
+        <button type="button" disabled={locked || (!conversationId && !draft)} onClick={clearConversation}
           className="dt-touch flex min-h-11 shrink-0 items-center gap-2 rounded-xl border border-white/10 bg-[var(--dt-surface)] px-3 text-xs font-medium text-neutral-200 disabled:opacity-40">
           <Plus size={16}/><span>New chat</span>
         </button>
       </header>
 
+      {notice && <p role="status" className="rounded-xl border border-white/10 bg-[var(--dt-field)] px-3 py-3 text-sm leading-5 text-neutral-200">{notice}</p>}
+      <div className="space-y-3 rounded-[22px] border border-white/10 bg-[var(--dt-surface)] p-3 sm:p-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <select aria-label="Saved conversations" value={conversationId ?? ""} disabled={locked}
+            onChange={event => void openChat(event.target.value)}
+            className="min-h-11 min-w-0 flex-1 rounded-xl border border-white/10 bg-[var(--dt-field)] px-3 text-base text-white disabled:opacity-50 sm:text-sm">
+            <option value="">New conversation</option>
+            {chats.map(chat => <option key={chat.id} value={chat.id}>{chat.title}</option>)}
+          </select>
+          <button type="button" aria-label="Refresh saved chats and memories" title="Refresh" disabled={busy || loading} onClick={() => void refresh()}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[var(--dt-field)] text-neutral-300 disabled:opacity-40"><RefreshCw size={17}/></button>
+          <button type="button" aria-label="Delete current chat" title="Delete chat" disabled={locked || !conversationId} onClick={() => void deleteConversation()}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[var(--dt-field)] text-neutral-300 hover:text-red-300 disabled:opacity-40"><Trash2 size={17}/></button>
+        </div>
+        {moreChats && <button type="button" disabled={locked} onClick={() => void loadMoreChats()} className="text-xs text-[var(--accent)] underline disabled:opacity-40">Load more chats</button>}
+        <button type="button" aria-expanded={memoryOpen} onClick={() => setMemoryOpen(value => !value)} className="flex min-h-11 w-full items-center gap-3 rounded-xl border border-white/10 bg-[var(--dt-field)] px-3 text-left text-sm text-neutral-200">
+          <Brain size={18} className="text-[var(--accent)]"/><span className="flex-1">Personal memory</span><span className="text-xs text-neutral-400">{memories.length} saved</span>
+          <ChevronUp size={16} className={memoryOpen ? "" : "rotate-180"}/>
+        </button>
+        {memoryOpen && (
+          <div className="space-y-3 rounded-2xl border border-white/10 p-3">
+            <p className="text-xs leading-5 text-neutral-400">Approve, edit or remove facts about yourself. Only approved memories are used in future conversations. Do not store secrets, financial details or other sensitive information.</p>
+            <form onSubmit={saveMemory} className="space-y-2">
+              <textarea aria-label="Personal memory" maxLength={500} rows={2} value={memoryDraft} onChange={event => setMemoryDraft(event.target.value)}
+                placeholder="e.g. I prefer simple explanations in Gujarati and English."
+                className="min-h-20 w-full resize-y rounded-xl border border-white/15 bg-[var(--dt-field)] p-3 text-base text-white outline-none focus:border-[var(--accent)]"/>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-neutral-400">{memoryDraft.length}/500</span>
+                <div className="flex gap-2">
+                  {editingMemory && <button type="button" disabled={locked} onClick={() => { setEditingMemory(null); setMemoryDraft(""); }} className="min-h-11 rounded-xl border border-white/10 px-3 text-xs">Cancel</button>}
+                  <button type="submit" disabled={locked || !memoryDraft.trim()} className="min-h-11 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--dt-on-accent)] disabled:opacity-40">{editingMemory ? "Update memory" : "Save memory"}</button>
+                </div>
+              </div>
+            </form>
+            <div className="max-h-72 space-y-2 overflow-y-auto">
+              {memories.length ? memories.map(memory => (
+                <div key={memory.id} className="flex items-start gap-2 rounded-xl bg-[var(--dt-field)] p-3">
+                  <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-sm leading-6 text-neutral-200 [overflow-wrap:anywhere]">{memory.content}</p>
+                  <button type="button" aria-label="Edit memory" disabled={locked} onClick={() => { setEditingMemory(memory.id); setMemoryDraft(memory.content); }} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-neutral-300 disabled:opacity-40"><Pencil size={15}/></button>
+                  <button type="button" aria-label="Delete memory" disabled={locked} onClick={() => void deleteMemory(memory.id)} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-neutral-300 hover:text-red-300 disabled:opacity-40"><Trash2 size={15}/></button>
+                </div>
+              )) : <p className="py-2 text-xs text-neutral-400">No approved memories yet.</p>}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {suggestion && <div className="space-y-2 rounded-2xl border border-[var(--accent)]/30 bg-[var(--dt-surface)] p-4">
+        <p className="text-sm font-semibold text-[var(--accent)]">Remember this for future chats?</p>
+        <p className="break-words text-sm text-neutral-200 [overflow-wrap:anywhere]">{suggestion}</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={locked} onClick={() => { setMemoryDraft(suggestion); setEditingMemory(null); setMemoryOpen(true); setSuggestion(""); }}
+            className="min-h-11 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--dt-on-accent)]">Review &amp; save</button>
+          <button type="button" onClick={() => setSuggestion("")} className="min-h-11 rounded-xl border border-white/10 px-4 text-xs">Dismiss</button>
+        </div>
+      </div>}
+
       <div className="overflow-hidden rounded-[26px] border border-white/10 bg-[var(--dt-surface)] shadow-xl shadow-black/15">
         <div ref={transcriptRef} tabIndex={0} aria-label="Conversation" className="min-h-[240px] max-h-[48vh] overflow-y-auto overscroll-contain px-4 py-5 dashtracker-scrollbar sm:min-h-[350px] sm:max-h-[55vh] sm:px-6">
-          {messages.length === 0 ? (
+          {olderMessages && <button type="button" disabled={locked} onClick={() => void loadOlder()} className="mb-4 w-full rounded-xl border border-white/10 py-2 text-xs text-neutral-300 disabled:opacity-40">Load earlier messages</button>}
+          {loading && !messages.length ? <p className="py-8 text-center text-sm text-neutral-400" role="status">Loading Intelligence…</p> : messages.length === 0 ? (
             <div className="mx-auto max-w-xl py-4 sm:py-12">
               <h3 className="text-2xl font-semibold tracking-tight sm:text-3xl">What&apos;s on your mind?</h3>
               <p className="mt-3 text-sm leading-6 text-neutral-400">Ask a question, share an idea, or tell me what you need to get done.</p>
               <div className="mt-6 grid gap-2">
                 {starters.map(({ icon: Icon, text }) => (
-                  <button type="button" key={text} onClick={() => { setDraft(text); composerRef.current?.focus(); }}
+                  <button type="button" key={text} disabled={locked} onClick={() => { setDraft(text); composerRef.current?.focus(); }}
                     className="flex min-h-12 items-center gap-3 rounded-2xl border border-white/10 bg-[var(--dt-field)] px-4 py-3 text-left text-sm text-neutral-200 transition hover:border-[var(--accent)]/50">
                     <Icon size={18} className="shrink-0 text-[var(--accent)]" /><span className="flex-1">{text}</span><ArrowRight size={16} className="shrink-0 text-neutral-400"/>
                   </button>
@@ -179,10 +470,10 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
         </div>
 
         <form onSubmit={submit} className="border-t border-white/10 p-3 sm:p-4">
-          {notice && <p role="status" className="mb-3 rounded-xl border border-white/10 bg-[var(--dt-field)] px-3 py-2 text-xs leading-5 text-neutral-300">{notice}</p>}
+          {notice && <p className="mb-2 text-xs leading-5 text-neutral-400">{notice}</p>}
           <div className="flex items-end gap-2 rounded-[20px] border border-white/15 bg-[var(--dt-field)] p-2 focus-within:border-[var(--accent)]/60">
             <textarea ref={composerRef} aria-label="Message Intelligence" rows={2} maxLength={2000}
-              value={draft} onChange={event => setDraft(event.target.value)}
+              disabled={!ready || loading} value={draft} onChange={event => setDraft(event.target.value)}
               placeholder="Tell me anything…" className="max-h-40 min-h-12 min-w-0 flex-1 resize-y bg-transparent px-2 py-2 text-base leading-6 text-white outline-none placeholder:text-neutral-500"
               onKeyDown={event => {
                 if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
@@ -191,7 +482,7 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
                 }
               }}/>
             {busy ? <button type="button" onClick={() => abortRef.current?.abort()} aria-label="Stop response" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/10 text-white"><X size={20}/></button>
-              : <button type="submit" disabled={!draft.trim()} aria-label="Send message" className="dt-touch flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent)] text-[var(--dt-on-accent)] disabled:opacity-30"><ArrowRight size={20}/></button>}
+              : <button type="submit" disabled={locked || !draft.trim()} aria-label="Send message" className="dt-touch flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent)] text-[var(--dt-on-accent)] disabled:opacity-30"><ArrowRight size={20}/></button>}
           </div>
           <div className="mt-2 flex flex-wrap items-center justify-between gap-1 px-1 text-[11px] text-neutral-400">
             <span>{busy ? "Generating response…" : "20 AI attempts per UTC day"}</span><span>{draft.length}/2000</span>
@@ -201,7 +492,7 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
 
       <div className="flex items-start gap-2 px-1 text-xs leading-5 text-neutral-400">
         <ShieldCheck size={16} className="mt-0.5 shrink-0"/>
-        <p>Messages are sent to Groq to generate replies. Do not share passwords or sensitive data. This chat stays in this open app session; web search, persistent memory, actions and connected apps are not enabled yet.</p>
+        <p>Successful conversations and approved memories are saved in your Supabase account. Recent chat and selected memories are sent to Groq to generate replies. Do not share passwords or sensitive data. Deleting a memory does not erase it from saved conversations; delete those conversations separately. Web search, actions and connected apps are not enabled yet.</p>
       </div>
     </section>
   );
