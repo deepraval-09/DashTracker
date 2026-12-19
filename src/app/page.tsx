@@ -552,6 +552,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
   const [section, setSection] = useState<Section>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const quickAddOverlayRef = useRef<HTMLDivElement>(null);
   const [quickAddTitle, setQuickAddTitle] = useState("");
   const [quickAddPriority, setQuickAddPriority] = useState<Priority>("medium");
   const [quickAddDate, setQuickAddDate] = useState("");
@@ -639,6 +640,47 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
   }, [quickAddOpen, mobileMenuOpen]);
+
+  // Keep the task sheet inside the visible viewport when iOS opens its keyboard.
+  useEffect(() => {
+    if (!quickAddOpen) return;
+    const overlay = quickAddOverlayRef.current;
+    if (!overlay) return;
+
+    const viewport = window.visualViewport;
+    let frame = 0;
+
+    function updateViewport() {
+      // Leave pinch zoom and browsers without a visual viewport to CSS.
+      if (!overlay) return;
+      if (!viewport || Math.abs(viewport.scale - 1) > 0.01) {
+        overlay.style.removeProperty("top");
+        overlay.style.removeProperty("height");
+        overlay.style.removeProperty("bottom");
+        return;
+      }
+      overlay.style.top = `${viewport.offsetTop}px`;
+      overlay.style.height = `${viewport.height}px`;
+      overlay.style.bottom = "auto";
+    }
+
+    function scheduleUpdate() {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(updateViewport);
+    }
+
+    updateViewport();
+    viewport?.addEventListener("resize", scheduleUpdate);
+    viewport?.addEventListener("scroll", scheduleUpdate);
+    window.addEventListener("resize", scheduleUpdate);
+
+    return () => {
+      window.cancelAnimationFrame(frame);
+      viewport?.removeEventListener("resize", scheduleUpdate);
+      viewport?.removeEventListener("scroll", scheduleUpdate);
+      window.removeEventListener("resize", scheduleUpdate);
+    };
+  }, [quickAddOpen]);
 
   useEffect(() => {
     const update = () => setCurrentDate(new Date());
@@ -1789,28 +1831,112 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
       </nav>
 
       {quickAddOpen && (
-        <div className="fixed inset-0 z-[60] flex items-end justify-center bg-black/75 pt-[var(--dt-safe-top)] pl-[var(--dt-safe-left)] pr-[var(--dt-safe-right)] backdrop-blur-sm sm:items-center sm:pl-[max(1rem,var(--dt-safe-left))] sm:pr-[max(1rem,var(--dt-safe-right))] sm:pb-[var(--dt-safe-bottom)]" onClick={()=>setQuickAddOpen(false)}>
-          <section role="dialog" aria-modal="true" aria-labelledby="quick-add-heading" onClick={event=>event.stopPropagation()}
-            className="max-h-[calc(100dvh_-_var(--dt-safe-top))] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-[30px] border border-white/15 bg-[var(--dt-raised)] px-5 pb-[max(1.5rem,var(--dt-safe-bottom))] pt-5 shadow-2xl sm:max-h-[calc(100dvh_-_var(--dt-safe-top)_-_var(--dt-safe-bottom))] sm:rounded-[28px] sm:p-6">
-            <div className="mx-auto mb-5 h-1 w-10 rounded-full bg-white/20 sm:hidden"/>
-            <div className="mb-5 flex items-center justify-between"><div><p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-neutral-500">CAPTURE AN IDEA</p><h2 id="quick-add-heading" className="mt-1 text-xl font-bold tracking-tight">Create a task</h2></div><button type="button" onClick={()=>setQuickAddOpen(false)} aria-label="Close quick add" className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/[0.07]"><X size={19}/></button></div>
-            <form onSubmit={addQuickTask} className="space-y-4">
-              <label className="block text-xs font-medium text-neutral-400">What needs doing?
-                <input autoFocus required maxLength={200} value={quickAddTitle} onChange={event=>{setQuickAddTitle(event.target.value);setQuickAddError("");}} placeholder="e.g. Review today's priorities" className={`${fieldClass} mt-2 min-h-14 text-base`}/>
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                <label className="block text-xs text-neutral-400">Due date
-                  <input type="date" value={quickAddDate} onChange={event=>setQuickAddDate(event.target.value)} className={`${fieldClass} mt-2 scheme-dark`}/>
-                </label>
-                <label className="block text-xs text-neutral-400">Priority
-                  <select value={quickAddPriority} onChange={event=>setQuickAddPriority(event.target.value as Priority)} className={`${fieldClass} mt-2`}>
-                    {PRIORITIES.map(priority=><option key={priority} value={priority}>{capitalize(priority)}</option>)}
-                  </select>
-                </label>
+        <div
+          ref={quickAddOverlayRef}
+          className="fixed inset-0 z-[60] flex items-end justify-center overflow-hidden bg-black/75 pt-[var(--dt-safe-top)] pl-[var(--dt-safe-left)] pr-[var(--dt-safe-right)] backdrop-blur-sm sm:items-center sm:pl-[max(1rem,var(--dt-safe-left))] sm:pr-[max(1rem,var(--dt-safe-right))] sm:pb-[var(--dt-safe-bottom)]"
+          onClick={() => setQuickAddOpen(false)}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quick-add-heading"
+            onClick={event => event.stopPropagation()}
+            className="max-h-full min-h-0 w-full max-w-md overflow-y-auto overscroll-contain rounded-t-[30px] border border-white/15 bg-[var(--dt-raised)] px-5 pb-[max(1.5rem,var(--dt-safe-bottom))] pt-4 shadow-2xl sm:rounded-[28px] sm:p-6"
+          >
+            <div aria-hidden="true" className="mx-auto mb-4 h-1 w-9 rounded-full bg-white/20 sm:hidden"/>
+
+            <div className="mb-5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 id="quick-add-heading" className="text-xl font-bold tracking-tight">Create a task</h2>
+                <p className="mt-1 text-xs text-neutral-400">Add something to your day.</p>
               </div>
-              {quickAddError && <p role="alert" className="rounded-xl bg-red-500/10 p-3 text-xs text-red-200">{quickAddError}</p>}
-              <button type="submit" disabled={!loaded || taskBusy} className="dt-interact flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-[var(--accent)] text-sm font-bold text-[var(--dt-on-accent)]  disabled:opacity-50"><Plus size={18}/>{taskBusy?"Saving...":"Add to my tasks"}</button>
-              
+              <button
+                type="button"
+                onClick={() => setQuickAddOpen(false)}
+                aria-label="Close quick add"
+                className="dt-touch flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.07] text-neutral-300 hover:text-white"
+              >
+                <X size={19} aria-hidden="true"/>
+              </button>
+            </div>
+
+            <form onSubmit={addQuickTask} className="space-y-4">
+              <div className="min-w-0">
+                <label htmlFor="quick-add-title" className="mb-2 block text-sm font-medium text-neutral-300">Task name</label>
+                <input
+                  id="quick-add-title"
+                  required
+                  maxLength={200}
+                  value={quickAddTitle}
+                  onChange={event => { setQuickAddTitle(event.target.value); setQuickAddError(""); }}
+                  placeholder="What needs doing?"
+                  className="block h-14 w-full min-w-0 rounded-2xl border border-white/15 bg-[var(--dt-field)] px-4 text-base text-white outline-none transition placeholder:text-neutral-500 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/10"
+                />
+              </div>
+
+              <div className="min-w-0">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <label htmlFor="quick-add-date" className="text-sm font-medium text-neutral-300">Due date</label>
+                  <span className="text-xs text-neutral-500">Optional</span>
+                </div>
+                <div className="flex min-w-0 items-center gap-2">
+                  <input
+                    id="quick-add-date"
+                    type="date"
+                    value={quickAddDate}
+                    onChange={event => { setQuickAddDate(event.target.value); setQuickAddError(""); }}
+                    className="block h-[52px] min-h-[52px] w-full min-w-0 flex-1 rounded-2xl border border-white/15 bg-[var(--dt-field)] px-3 text-left text-base text-white outline-none scheme-dark focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/10 [&::-webkit-date-and-time-value]:min-h-[1.5em] [&::-webkit-date-and-time-value]:text-left"
+                  />
+                  {quickAddDate && (
+                    <button
+                      type="button"
+                      onClick={() => { setQuickAddDate(""); setQuickAddError(""); }}
+                      aria-label="Clear due date"
+                      className="dt-touch flex h-[52px] w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-neutral-400 hover:text-white"
+                    >
+                      <X size={17} aria-hidden="true"/>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <fieldset className="min-w-0">
+                <legend className="mb-2 text-sm font-medium text-neutral-300">Priority</legend>
+                <div className="grid grid-cols-3 gap-2">
+                  {PRIORITIES.map(priority => {
+                    const selected = quickAddPriority === priority;
+                    const dot = priority === "high" ? "bg-red-400" : priority === "medium" ? "bg-amber-400" : "bg-emerald-400";
+                    return (
+                      <button
+                        key={priority}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setQuickAddPriority(priority)}
+                        className={`dt-touch relative flex min-h-12 min-w-0 items-center justify-center gap-1.5 rounded-xl border px-2 text-xs font-semibold transition-colors sm:text-sm ${selected ? "border-[var(--accent)]/70 bg-[var(--accent)]/15 text-[var(--accent)]" : "border-white/10 bg-[var(--dt-field)] text-neutral-300 hover:border-white/30"}`}
+                      >
+                        <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${dot}`}/>
+                        {capitalize(priority)}
+                        {selected && <Check size={13} aria-hidden="true" className="hidden shrink-0 sm:block"/>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+
+              {quickAddError && (
+                <p role="alert" className="rounded-xl border border-red-500/20 bg-red-500/10 p-3 text-xs text-red-200">
+                  {quickAddError}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={!loaded || taskBusy}
+                className="dt-interact flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl bg-[var(--accent)] px-4 text-sm font-bold text-[var(--dt-on-accent)] transition active:scale-[0.98] disabled:opacity-50"
+              >
+                <Plus size={18} aria-hidden="true"/>
+                {taskBusy ? "Saving..." : "Add to my tasks"}
+              </button>
             </form>
           </section>
         </div>
