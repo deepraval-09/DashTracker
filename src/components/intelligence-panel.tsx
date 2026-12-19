@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowRight, Sparkles, Plus, X, ShieldCheck, MessageCircle, BookOpen, Target, Brain, Trash2, Pencil, RefreshCw, ChevronUp, Copy, CheckCircle2, ListTodo, Globe } from "lucide-react";
+import { ArrowRight, Sparkles, Plus, X, ShieldCheck, MessageCircle, BookOpen, Target, Brain, Trash2, Pencil, RefreshCw, ChevronUp, Copy, CheckCircle2, ListTodo, Globe, History, SlidersHorizontal, Info } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
 type Message = { id: string; role: "user" | "assistant"; content: string; sequence?: number };
@@ -11,9 +11,10 @@ type Client = ReturnType<typeof createClient>;
 type Action = { id: string; kind: string; payload: Record<string, string | boolean | null>; status: string; created_at: string };
 const actionNames: Record<string,string> = {
   create_task:"Create task",set_task_status:"Change task status",create_event:"Create calendar event",
-  create_note:"Create note",create_project:"Create project",
+  create_note:"Create note",create_project:"Create project",create_reminder:"Create reminder",
 };
 const PAGE_SIZE = 50;
+type Quota = { chat_remaining:number; web_remaining:number; tokens_remaining:number; next_release_at:string|null };
 type StreamEvent = { type: "delta"; text: string } | { type: "done"; truncated?: boolean } | { type: "error"; message: string };
 
 const starters = [
@@ -131,12 +132,12 @@ function FormattedReply({ content }: {content:string}) {
 function ActionCard({action,locked,onResolve}:{action:Action;locked:boolean;onResolve:(id:string,approve:boolean)=>void}) {
   const p=action.payload;
   const fields = Object.entries(p).filter(([key,value])=>!["title","task_id","expected_completed"].includes(key) && value!==null && value!=="");
-  const status = action.status==="applied"?"Saved":action.status==="rejected"?"Rejected":action.status==="expired"?"Expired":action.status==="conflict"?"Changed — request again":"Awaiting approval";
+  const status = action.status==="applied"?"Saved":action.status==="rejected"?"Rejected":action.status==="expired"?"Expired":action.status==="conflict"?"Outdated — request again":"Awaiting approval";
   return <div className="space-y-2 rounded-2xl border border-white/10 bg-[var(--dt-field)] p-4">
     <div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[var(--accent)]">{actionNames[action.kind]??"Workspace action"}</p><span className={`flex items-center gap-1 text-xs ${action.status==="applied"?"text-emerald-400":"text-neutral-400"}`}>{action.status==="applied" && <CheckCircle2 size={14}/>} {status}</span></div>
     <p className="break-words text-sm font-semibold text-white [overflow-wrap:anywhere]">{p.title as string}</p>
     {fields.length>0 && <dl className="max-h-52 space-y-2 overflow-y-auto text-xs leading-5 text-neutral-300">{fields.map(([key,value])=>
-      <div key={key}><dt className="font-semibold capitalize text-neutral-400">{key.replace(/_/g," ")}</dt><dd className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{typeof value==="boolean"?(value?"Yes":"No"):value}</dd></div>
+      <div key={key}><dt className="font-semibold capitalize text-neutral-400">{key==="remind_at"?"Reminder time":key.replace(/_/g," ")}</dt><dd className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{key==="remind_at" && typeof value==="string" ? new Date(value).toLocaleString() : typeof value==="boolean"?(value?"Yes":"No"):value}</dd></div>
     )}</dl>}
     {action.status==="pending" && <div className="flex flex-wrap gap-2">
       <button type="button" disabled={locked} onClick={()=>onResolve(action.id,true)} className="flex min-h-11 items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--dt-on-accent)] disabled:opacity-40"><CheckCircle2 size={16}/>Approve</button>
@@ -167,12 +168,24 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
   const [loading, setLoading] = useState(true);
   const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState("");
+  const [controlsOpen,setControlsOpen]=useState(false);
+  const [quota,setQuota]=useState<Quota|null>(null);
+  const [quotaError,setQuotaError]=useState(false);
+  const [clock,setClock]=useState(0);
+
   const abortRef = useRef<AbortController | null>(null);
   const operationRef = useRef(false);
   const preserveScroll = useRef(false);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const locked = busy || loading || !ready;
+  const modeRemaining = quota ? (webSearch ? quota.web_remaining : quota.chat_remaining) : null;
+  const quotaBlocked = !quotaError && quota !== null &&
+    (quota.tokens_remaining === 0 || modeRemaining === 0);
+  const quotaLabel = quotaError ? "Usage unavailable" : !quota ? "Checking usage…" :
+    quota.tokens_remaining === 0 ? "AI paused · token budget exhausted" :
+    modeRemaining === 0 ? (webSearch ? "Search limit reached" : "Chat limit reached") :
+    `Up to ${modeRemaining} ${webSearch ? "searches" : "chats"} left`;
 
   useEffect(() => {
     let alive = true;
@@ -206,9 +219,62 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
       if (preserveScroll.current) preserveScroll.current = false;
       else node.scrollTop = node.scrollHeight;
     }
-  }, [messages, active]);
+  }, [messages, actions, active]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  // Keep the chat scroller short while a mobile keyboard occupies the screen.
+  useEffect(()=>{
+    if(!active) return;
+    const viewport=window.visualViewport;
+    const transcript=transcriptRef.current;
+    if(!viewport||!transcript) return;
+    let baseline=viewport.height;
+    let frame=0;
+    function update(){
+      if(!viewport||!transcript)return;
+      const focused=document.activeElement===composerRef.current;
+      if(!focused) baseline=viewport.height;
+      const keyboard=focused&&viewport.scale===1&&baseline-viewport.height>100;
+      if(keyboard){
+        transcript.style.maxHeight=`${Math.max(120,Math.round(viewport.height*.36))}px`;
+        transcript.style.minHeight="120px";
+      }else{
+        transcript.style.removeProperty("max-height");
+        transcript.style.removeProperty("min-height");
+      }
+    }
+    function schedule(){cancelAnimationFrame(frame);frame=requestAnimationFrame(update);}
+    viewport.addEventListener("resize",schedule);
+    window.addEventListener("focusin",schedule);
+    window.addEventListener("focusout",schedule);
+    return()=>{cancelAnimationFrame(frame);viewport.removeEventListener("resize",schedule);window.removeEventListener("focusin",schedule);window.removeEventListener("focusout",schedule);transcript.style.removeProperty("max-height");transcript.style.removeProperty("min-height");};
+  },[active]);
+
+  useEffect(()=>{
+    if(!active) return;
+    let alive=true;
+    let fetching=false;
+    async function loadQuota(){
+      if(fetching) return;
+      fetching=true;
+      try{
+        const {data,error}=await supabase.rpc("dashtracker_ai_quota_status");
+        if(error||!data||typeof data!=="object"||typeof data.tokens_remaining!=="number"||
+          typeof data.chat_remaining!=="number"||typeof data.web_remaining!=="number") throw new Error("Quota unavailable");
+        if(alive){setQuota(data as Quota);setQuotaError(false);setClock(Date.now());}
+      }catch{if(alive)setQuotaError(true);}
+      finally{fetching=false;}
+    }
+    const refresh=()=>{if(!document.hidden)void loadQuota();};
+    const timer=window.setInterval(refresh,30_000);
+    const ticker=window.setInterval(()=>setClock(Date.now()),15_000);
+    window.addEventListener("focus",refresh);
+    void loadQuota();
+    return()=>{alive=false;window.clearInterval(timer);window.clearInterval(ticker);window.removeEventListener("focus",refresh);};
+  },[active,busy,supabase]);
+
+
 
   async function refresh() {
     if (busy || loading || operationRef.current) return;
@@ -352,7 +418,7 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
 
   async function send(text: string) {
     const content = text.trim();
-    if (!content || content.length > 2000 || locked || operationRef.current || abortRef.current) return;
+    if (!content || content.length > 2000 || locked || quotaBlocked || operationRef.current || abortRef.current) return;
     if (webSearch && content.length > 400) { setNotice("Keep web searches to 400 characters or turn web search off."); return; }
     const abort = new AbortController();
     abortRef.current = abort;
@@ -459,10 +525,10 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
       const status=data as string;
       setActions(previous=>previous.map(action=>action.id===id?{...action,status}:action));
       if(status==="applied") {
-        setShowResolved(true);
+        window.dispatchEvent(new Event("dashtracker-reminders-changed"));
         const refreshed=await onWorkspaceChanged().catch(()=>false);
         setNotice(refreshed?"Change saved to DashTracker.":"Change saved. Refresh the dashboard if its view is not up to date.");
-      } else if(status==="conflict") setNotice("The task changed since this proposal. Nothing was updated. Ask again.");
+      } else if(status==="conflict") setNotice("This proposal is outdated (the task changed or the reminder time passed). Nothing was updated. Ask again.");
       else if(status==="expired") setNotice("This proposal expired. Ask Intelligence to prepare it again.");
       else setNotice("Action rejected. No change was made.");
     } catch {
@@ -492,38 +558,21 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
   }
 
   return (
-    <section aria-label="DashTracker Intelligence" className="dt-enter mx-auto w-full max-w-4xl min-w-0 space-y-4">
-      <header className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[18px] border border-white/10 bg-[var(--accent-glow)] text-[var(--accent)]">
-            <Sparkles size={23} />
-          </span>
-          <div className="min-w-0">
-            <h2 className="text-xl font-bold tracking-tight sm:text-2xl">Intelligence</h2>
-            <p className="text-xs text-neutral-400">Your personal AI assistant</p>
-          </div>
+    <section aria-label="DashTracker Intelligence" className="dt-enter mx-auto w-full max-w-4xl min-w-0 space-y-3">
+      <header className="flex min-w-0 items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-semibold text-neutral-100">{chats.find(chat=>chat.id===conversationId)?.title || "New conversation"}</p>
+          <p className="mt-1 text-xs text-neutral-400">{quotaLabel}</p>
         </div>
-        <button type="button" disabled={locked || (!conversationId && !draft)} onClick={clearConversation}
-          className="dt-touch flex min-h-11 shrink-0 items-center gap-2 rounded-xl border border-white/10 bg-[var(--dt-surface)] px-3 text-xs font-medium text-neutral-200 disabled:opacity-40">
-          <Plus size={16}/><span>New chat</span>
-        </button>
+        <button type="button" aria-label="Chats, memory and usage" aria-expanded={controlsOpen} onClick={()=>setControlsOpen(value=>!value)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[var(--dt-surface)] text-neutral-300"><History size={19}/></button>
+        <button type="button" aria-label="New chat" disabled={locked || (!conversationId && !draft)} onClick={clearConversation} className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-white/10 bg-[var(--dt-surface)] px-3 text-xs font-medium text-neutral-200 disabled:opacity-40"><Plus size={17}/><span>New</span></button>
       </header>
 
-      {notice && <p role="status" className="rounded-xl border border-white/10 bg-[var(--dt-field)] px-3 py-3 text-sm leading-5 text-neutral-200">{notice}</p>}
-      <div className="space-y-3 rounded-[22px] border border-white/10 bg-[var(--dt-surface)] p-3 sm:p-4">
-        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-[var(--dt-field)] p-3">
-          <ListTodo size={19} className="mt-0.5 shrink-0 text-[var(--accent)]"/>
-          <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Workspace access</span><span className="mt-1 block text-xs leading-5 text-neutral-400">Include limited tasks, upcoming events, note titles and projects in AI requests. Writes always require approval.</span></span>
-          <input type="checkbox" aria-label="Enable workspace access" checked={workspaceEnabled} disabled={busy||loading} onChange={event=>{setWorkspaceEnabled(event.target.checked);if(event.target.checked)setWebSearch(false);}} className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent)]"/>
-        </label>
-        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-[var(--dt-field)] p-3">
-          <Globe size={19} className="mt-0.5 shrink-0 text-[var(--accent)]"/>
-          <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Web search</span><span className="mt-1 block text-xs leading-5 text-neutral-400">Search the internet and get sources. Your current message is sent to Tavily; workspace access is disabled in this mode. Avoid private information.</span></span>
-          <input type="checkbox" aria-label="Enable web search" checked={webSearch} disabled={busy||loading} onChange={event=>{setWebSearch(event.target.checked);if(event.target.checked)setWorkspaceEnabled(false);}} className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent)]"/>
-        </label>
+      {controlsOpen && <div className="space-y-3 rounded-2xl border border-white/10 bg-[var(--dt-surface)] p-3">
+        <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">Chats &amp; settings</h3><button type="button" aria-label="Close settings" onClick={()=>setControlsOpen(false)} className="flex h-11 w-11 items-center justify-center rounded-xl text-neutral-400"><X size={18}/></button></div>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <select aria-label="Saved conversations" value={conversationId ?? ""} disabled={locked}
-            onChange={event => void openChat(event.target.value)}
+            onChange={event => {void openChat(event.target.value);setControlsOpen(false);}}
             className="min-h-11 min-w-0 flex-1 rounded-xl border border-white/10 bg-[var(--dt-field)] px-3 text-base text-white disabled:opacity-50 sm:text-sm">
             <option value="">New conversation</option>
             {chats.map(chat => <option key={chat.id} value={chat.id}>{chat.title}</option>)}
@@ -557,36 +606,48 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
               {memories.length ? memories.map(memory => (
                 <div key={memory.id} className="flex items-start gap-2 rounded-xl bg-[var(--dt-field)] p-3">
                   <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-sm leading-6 text-neutral-200 [overflow-wrap:anywhere]">{memory.content}</p>
-                  <button type="button" aria-label="Edit memory" disabled={locked} onClick={() => { setEditingMemory(memory.id); setMemoryDraft(memory.content); }} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-neutral-300 disabled:opacity-40"><Pencil size={15}/></button>
-                  <button type="button" aria-label="Delete memory" disabled={locked} onClick={() => void deleteMemory(memory.id)} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-neutral-300 hover:text-red-300 disabled:opacity-40"><Trash2 size={15}/></button>
+                  <button type="button" aria-label="Edit memory" disabled={locked} onClick={() => { setEditingMemory(memory.id); setMemoryDraft(memory.content); }} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-neutral-300 disabled:opacity-40"><Pencil size={15}/></button>
+                  <button type="button" aria-label="Delete memory" disabled={locked} onClick={() => void deleteMemory(memory.id)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-neutral-300 hover:text-red-300 disabled:opacity-40"><Trash2 size={15}/></button>
                 </div>
               )) : <p className="py-2 text-xs text-neutral-400">No approved memories yet.</p>}
             </div>
           </div>
         )}
-      </div>
+        <div className="rounded-xl border border-white/10 bg-[var(--dt-field)] p-3">
+          <p className="flex items-center gap-2 text-sm font-semibold"><SlidersHorizontal size={16}/>Usage protection</p>
+          {quota ? <><div className="mt-3 grid grid-cols-2 gap-2 text-xs text-neutral-300">
+            <span>Chat slots: {quota.chat_remaining}/40</span><span>Search slots: {quota.web_remaining}/20</span>
+            <span className="col-span-2">Estimated tokens left: {quota.tokens_remaining.toLocaleString()}/160,000</span>
+          </div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[var(--accent)]" style={{width:`${Math.min(100,Math.max(0,quota.tokens_remaining/160000*100))}%`}}/></div>
+          {quota.next_release_at && clock>0 && <p className="mt-2 text-xs text-neutral-400">Next reservation expires in {Math.max(0,Math.ceil((Date.parse(quota.next_release_at)-clock)/60000))} min</p>}</> : <p className="mt-2 text-xs text-neutral-400">Usage unavailable. Refresh after the quota migration.</p>}
+          <p className="mt-2 text-xs leading-5 text-neutral-400">Rolling 24-hour budget. Reservations include estimated input and maximum output, even for failed requests. Groq may impose earlier limits.</p>
+        </div>
+        <details className="rounded-xl border border-white/10 p-3 text-xs leading-5 text-neutral-400">
+          <summary className="cursor-pointer font-medium text-neutral-200"><ShieldCheck size={15} className="mr-1 inline"/> Privacy &amp; capabilities</summary>
+          <p className="mt-2">Saved chats and approved memories live in Supabase; recent context goes to Groq. Workspace mode shares limited task, event, note, project and reminder metadata. Actions require approval. Search sends your current query to Tavily; search and workspace are separate modes. Previous messages can retain shared data. Delete chats or memories separately. Avoid secrets or sensitive information. Reminders work in-app only.</p>
+        </details>
+      </div>}
 
       {suggestion && <div className="space-y-2 rounded-2xl border border-[var(--accent)]/30 bg-[var(--dt-surface)] p-4">
         <p className="text-sm font-semibold text-[var(--accent)]">Remember this for future chats?</p>
         <p className="break-words text-sm text-neutral-200 [overflow-wrap:anywhere]">{suggestion}</p>
         <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={locked} onClick={() => { setMemoryDraft(suggestion); setEditingMemory(null); setMemoryOpen(true); setSuggestion(""); }}
+          <button type="button" disabled={locked} onClick={() => { setMemoryDraft(suggestion); setEditingMemory(null); setMemoryOpen(true); setControlsOpen(true); setSuggestion(""); }}
             className="min-h-11 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--dt-on-accent)]">Review &amp; save</button>
           <button type="button" onClick={() => setSuggestion("")} className="min-h-11 rounded-xl border border-white/10 px-4 text-xs">Dismiss</button>
         </div>
       </div>}
 
       <div className="overflow-hidden rounded-[26px] border border-white/10 bg-[var(--dt-surface)] shadow-xl shadow-black/15">
-        <div ref={transcriptRef} tabIndex={0} aria-label="Conversation" className="min-h-[240px] max-h-[48vh] overflow-y-auto overscroll-contain px-4 py-5 dashtracker-scrollbar sm:min-h-[350px] sm:max-h-[55vh] sm:px-6">
+        <div ref={transcriptRef} tabIndex={0} aria-label="Conversation" className="min-h-[210px] max-h-[min(54dvh,640px)] overflow-y-auto overscroll-contain px-3 py-4 dashtracker-scrollbar sm:min-h-[320px] sm:max-h-[min(62dvh,760px)] sm:px-6">
           {olderMessages && <button type="button" disabled={locked} onClick={() => void loadOlder()} className="mb-4 w-full rounded-xl border border-white/10 py-2 text-xs text-neutral-300 disabled:opacity-40">Load earlier messages</button>}
           {loading && !messages.length ? <p className="py-8 text-center text-sm text-neutral-400" role="status">Loading Intelligence…</p> : messages.length === 0 ? (
-            <div className="mx-auto max-w-xl py-4 sm:py-12">
+            <div className="mx-auto max-w-xl py-2 sm:py-8">
               <h3 className="text-2xl font-semibold tracking-tight sm:text-3xl">What&apos;s on your mind?</h3>
-              <p className="mt-3 text-sm leading-6 text-neutral-400">Ask a question, share an idea, or tell me what you need to get done.</p>
-              <div className="mt-6 grid gap-2">
+              <div className="mt-4 grid gap-2">
                 {starters.map(({ icon: Icon, text }) => (
                   <button type="button" key={text} disabled={locked} onClick={() => { setDraft(text); composerRef.current?.focus(); }}
-                    className="flex min-h-12 items-center gap-3 rounded-2xl border border-white/10 bg-[var(--dt-field)] px-4 py-3 text-left text-sm text-neutral-200 transition hover:border-[var(--accent)]/50">
+                    className="flex min-h-11 items-center gap-2 rounded-xl border border-white/10 bg-[var(--dt-field)] px-3 py-2 text-left text-xs text-neutral-200 transition hover:border-[var(--accent)]/50 sm:text-sm">
                     <Icon size={18} className="shrink-0 text-[var(--accent)]" /><span className="flex-1">{text}</span><ArrowRight size={16} className="shrink-0 text-neutral-400"/>
                   </button>
                 ))}
@@ -595,12 +656,11 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
           ) : (
             <div className="space-y-5">
               {messages.map(message => (
-                <div key={message.id} className={message.role === "user" ? "flex justify-end" : "flex items-start gap-3"}>
-                  {message.role === "assistant" && <span className="mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--accent-glow)] text-[var(--accent)]"><Sparkles size={17}/></span>}
+                <div key={message.id} className={message.role === "user" ? "flex justify-end" : "flex min-w-0 items-start gap-2 sm:gap-3"}>
+                  {message.role === "assistant" && <span className="mt-1 flex h-7 w-7 shrink-0 sm:h-9 sm:w-9 items-center justify-center rounded-xl bg-[var(--accent-glow)] text-[var(--accent)]"><Sparkles size={17}/></span>}
                   <div className={message.role === "user"
                     ? "max-w-[88%] whitespace-pre-wrap break-words rounded-[20px] rounded-br-md bg-[var(--dt-raised)] px-4 py-3 text-sm leading-6 text-neutral-100 [overflow-wrap:anywhere]"
                     : "min-w-0 flex-1 whitespace-pre-wrap break-words text-sm leading-7 text-neutral-100 [overflow-wrap:anywhere]"}>
-                    {message.role === "assistant" && <p className="mb-1 text-[11px] font-medium text-[var(--accent)]">Intelligence</p>}
                     {message.content ? message.role === "assistant" ? <>
                       <FormattedReply content={message.content}/>
                       {!busy && <button type="button" onClick={()=>void copyReply(message.content)} className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs text-neutral-400 hover:text-white"><Copy size={14}/>Copy</button>}
@@ -610,22 +670,27 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
               ))}
             </div>
           )}
-        </div>
-
-        {actions.length>0 && <div className="space-y-3 border-t border-white/10 p-3 sm:p-4">
+        {actions.length>0 && <div className="mt-4 space-y-2 border-t border-white/10 pt-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold">Workspace actions · {actions.filter(action=>action.status==="pending").length} pending</h3>
             <button type="button" onClick={()=>setShowResolved(value=>!value)} className="text-xs text-[var(--accent)] underline">{showResolved?"Hide resolved":"Show resolved"}</button>
           </div>
           {actions.filter(action=>showResolved||action.status==="pending").map(action=><ActionCard key={action.id} action={action} locked={locked} onResolve={(id,approve)=>void resolveAction(id,approve)}/>)}
-          <p className="text-xs leading-5 text-neutral-400">Proposals expire after 24 hours. Only approving a card can save its change.</p>
+          {actions.some(action=>action.status==="pending") && <p className="text-xs text-neutral-400">Approve to save. Expires after 24 hours.</p>}
         </div>}
+        </div>
         <form onSubmit={submit} className="border-t border-white/10 p-3 sm:p-4">
-          {notice && <p className="mb-2 text-xs leading-5 text-neutral-400">{notice}</p>}
+          {notice && <p role="status" className="mb-2 text-xs leading-5 text-neutral-300">{notice}</p>}
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <button type="button" aria-pressed={workspaceEnabled} disabled={busy||loading} onClick={()=>{setWorkspaceEnabled(value=>!value);setWebSearch(false);}} className={`flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-xs font-medium ${workspaceEnabled?"border-[var(--accent)]/50 bg-[var(--accent-glow)] text-[var(--accent)]":"border-white/10 text-neutral-300"}`}><ListTodo size={16}/>Workspace{workspaceEnabled&&<CheckCircle2 size={13}/>}</button>
+            <button type="button" aria-pressed={webSearch} disabled={busy||loading} onClick={()=>{setWebSearch(value=>!value);setWorkspaceEnabled(false);}} className={`flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-xs font-medium ${webSearch?"border-[var(--accent)]/50 bg-[var(--accent-glow)] text-[var(--accent)]":"border-white/10 text-neutral-300"}`}><Globe size={16}/>Search{webSearch&&<CheckCircle2 size={13}/>}</button>
+            <button type="button" aria-label="Mode privacy and usage information" onClick={()=>setControlsOpen(value=>!value)} className="ml-auto flex h-11 w-11 items-center justify-center rounded-full text-neutral-400"><Info size={18}/></button>
+          </div>
+          {(workspaceEnabled||webSearch) && <p className="mb-2 text-[11px] text-neutral-400">{webSearch?"Query goes to Tavily. No workspace access.":"Limited workspace data goes to Groq. Approval required for changes."}</p>}
           <div className="flex items-end gap-2 rounded-[20px] border border-white/15 bg-[var(--dt-field)] p-2 focus-within:border-[var(--accent)]/60">
             <textarea ref={composerRef} aria-label="Message Intelligence" rows={2} maxLength={webSearch ? 400 : 2000}
               disabled={!ready || loading} value={draft} onChange={event => setDraft(event.target.value)}
-              placeholder={webSearch ? "Search the web…" : "Tell me anything…"} className="max-h-40 min-h-12 min-w-0 flex-1 resize-y bg-transparent px-2 py-2 text-base leading-6 text-white outline-none placeholder:text-neutral-500"
+              placeholder={webSearch ? "Search the web…" : "Tell me anything…"} className="max-h-32 min-h-12 min-w-0 flex-1 resize-y bg-transparent px-2 py-2 text-base leading-6 text-white outline-none placeholder:text-neutral-500"
               onKeyDown={event => {
                 if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -633,18 +698,14 @@ export default function IntelligencePanel({ active, onWorkspaceChanged }: { acti
                 }
               }}/>
             {busy ? <button type="button" onClick={() => abortRef.current?.abort()} aria-label="Stop response" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/10 text-white"><X size={20}/></button>
-              : <button type="submit" disabled={locked || !draft.trim() || (webSearch && draft.length > 400)} aria-label="Send message" className="dt-touch flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent)] text-[var(--dt-on-accent)] disabled:opacity-30"><ArrowRight size={20}/></button>}
+              : <button type="submit" disabled={locked || quotaBlocked || !draft.trim() || (webSearch && draft.length > 400)} aria-label="Send message" className="dt-touch flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--accent)] text-[var(--dt-on-accent)] disabled:opacity-30"><ArrowRight size={20}/></button>}
           </div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-1 px-1 text-[11px] text-neutral-400">
-            <span>{busy ? "Generating response…" : webSearch ? "Web search on · 20 shared AI attempts/day" : "20 AI attempts per UTC day"}</span><span>{draft.length}/{webSearch ? 400 : 2000}</span>
-          </div>
+          {(busy||draft.length>0) && <div className="mt-2 flex flex-wrap items-center justify-between gap-1 px-1 text-[11px] text-neutral-400">
+            <span>{busy ? "Thinking…" : ""}</span>{draft.length>0 && <span>{draft.length}/{webSearch?400:2000}</span>}
+          </div>}
         </form>
       </div>
 
-      <div className="flex items-start gap-2 px-1 text-xs leading-5 text-neutral-400">
-        <ShieldCheck size={16} className="mt-0.5 shrink-0"/>
-        <p>Successful conversations and approved memories are saved in your Supabase account. Recent chat and selected memories are sent to Groq to generate replies. Do not share passwords or sensitive data. Deleting a memory does not erase it from saved conversations; delete those conversations separately. When workspace access is enabled, selected dashboard metadata is also sent to Groq. Turning it off stops new workspace reads, but previously saved chat history can still contain that information. When web search is on, only your current query is sent to Tavily; results and recent chat context are sent to Groq. Web search and workspace access are mutually exclusive. External apps and reminders are not enabled yet.</p>
-      </div>
     </section>
   );
 }

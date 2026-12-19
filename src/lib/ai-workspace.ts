@@ -1,3 +1,4 @@
+import { reminderInstant } from "@/lib/reminder-time";
 import type { createClient } from "@/lib/supabase/server";
 
 type Client = Awaited<ReturnType<typeof createClient>>;
@@ -36,21 +37,22 @@ function localDate(timezone: string) {
 
 export async function readWorkspace(client: Client, userId: string, timezone: string) {
   const today = localDate(timezone);
-  const [tasks, events, notes, projects] = await Promise.all([
+  const [tasks, events, notes, projects, reminders] = await Promise.all([
     client.from("tasks").select("id,title,completed,priority,due_date,category").eq("user_id", userId)
       .order("completed", {ascending:true}).order("due_date", {ascending:true, nullsFirst:false}).order("created_at",{ascending:false}).limit(30),
     client.from("calendar_events").select("title,event_date,event_time").eq("user_id",userId)
       .gte("event_date",today).order("event_date",{ascending:true}).order("event_time",{ascending:true}).limit(15),
     client.from("notes").select("title,pinned").eq("user_id",userId).order("updated_at",{ascending:false}).limit(12),
     client.from("projects").select("title,status,due_date").eq("user_id",userId).order("updated_at",{ascending:false}).limit(12),
+    client.from("dashtracker_reminders").select("title,remind_at").eq("user_id",userId).is("dismissed_at",null).order("remind_at",{ascending:true}).limit(20),
   ]);
-  if (tasks.error || events.error || notes.error || projects.error) throw new Error("Workspace could not be loaded");
+  if (tasks.error || events.error || notes.error || projects.error || reminders.error) throw new Error("Workspace could not be loaded");
   const taskRows = (tasks.data ?? []) as Task[];
   const short = <T extends { title: string }>(rows: T[]) => rows.map(row => ({...row,title:row.title.slice(0,180)}));
   const snapshot = {
-    today, timezone,
-    scope: "Limited snapshot: up to 30 tasks (unfinished first), 15 events from today onward, 12 note titles, 12 projects. Not an exhaustive list. Note bodies, finance and habits were not fetched.",
-    tasks: short(taskRows), events: short(events.data ?? []), notes: short(notes.data ?? []), projects: short(projects.data ?? []),
+    today, timezone, now_utc: new Date().toISOString(), now_local: new Intl.DateTimeFormat("en-IN",{timeZone:timezone,dateStyle:"full",timeStyle:"short",hourCycle:"h23"}).format(new Date()),
+    scope: "Limited snapshot: up to 30 tasks (unfinished first), 15 events from today onward, 12 note titles, 12 projects, 20 active reminders. Reminder timestamps are UTC. Not an exhaustive list. Note bodies, finance and habits were not fetched.",
+    tasks: short(taskRows), events: short(events.data ?? []), notes: short(notes.data ?? []), projects: short(projects.data ?? []), reminders: short(reminders.data ?? []),
   };
   return { snapshot, tasks: taskRows };
 }
@@ -68,7 +70,7 @@ export const WORKSPACE_TOOLS = [{
           items: {
             type:"object",
             properties: {
-              kind:{type:"string",enum:["create_task","set_task_status","create_event","create_note","create_project"]},
+              kind:{type:"string",enum:["create_task","set_task_status","create_event","create_note","create_project","create_reminder"]},
               title:{type:"string",description:"Title for new item"},
               task_id:{type:"string",description:"Exact ID from supplied task snapshot; for set_task_status only"},
               completed:{type:"boolean",description:"Desired status for set_task_status"},
@@ -76,6 +78,8 @@ export const WORKSPACE_TOOLS = [{
               due_date:{type:"string",description:"YYYY-MM-DD; omit if unscheduled"},
               event_date:{type:"string",description:"YYYY-MM-DD; required for create_event"},
               event_time:{type:"string",description:"HH:MM local 24-hour time; omit if unspecified"},
+              reminder_date:{type:"string",description:"YYYY-MM-DD in the supplied local time zone; required for create_reminder"},
+              reminder_time:{type:"string",description:"HH:MM local 24-hour time; required for create_reminder"},
               notes:{type:"string",description:"Event notes, optional"},
               content:{type:"string",description:"Note body"},
               description:{type:"string",description:"Project description"},
@@ -88,7 +92,7 @@ export const WORKSPACE_TOOLS = [{
   }
 }];
 
-export function validateProposals(raw: unknown, tasks: Task[]): Proposal[] {
+export function validateProposals(raw: unknown, tasks: Task[], timezone = "Asia/Kolkata"): Proposal[] {
   if (!raw || typeof raw !== "object" || !("actions" in raw) || !Array.isArray(raw.actions) ||
     raw.actions.length < 1 || raw.actions.length > 4) throw new Error("Invalid actions");
   const actions: Proposal[] = [];
@@ -112,6 +116,13 @@ export function validateProposals(raw: unknown, tasks: Task[]): Proposal[] {
         const time = text(item.event_time,5,false);
         if (!date || (time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time))) throw new Error("Invalid event date or time");
         actions.push({kind:item.kind,payload:{title:text(item.title,200),event_date:date,event_time:time||null,notes:text(item.notes,1500,false)}});
+        break;
+      }
+      case "create_reminder": {
+        const date = text(item.reminder_date,10);
+        const time = text(item.reminder_time,5);
+        const remindAt = reminderInstant(date,time,timezone);
+        actions.push({kind:item.kind,payload:{title:text(item.title,200),remind_at:remindAt}});
         break;
       }
       case "create_note":

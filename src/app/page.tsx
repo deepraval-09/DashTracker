@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEven
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 import IntelligencePanel from "@/components/intelligence-panel";
+import ReminderInbox from "@/components/reminder-inbox";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -1388,6 +1389,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
 
         <main className="relative mx-auto max-w-7xl pl-[max(1rem,var(--dt-safe-left))] pr-[max(1rem,var(--dt-safe-right))] pb-[calc(9rem_+_var(--dt-safe-bottom))] pt-5 sm:pl-[max(2rem,var(--dt-safe-left))] sm:pr-[max(2rem,var(--dt-safe-right))] sm:pt-9 lg:pb-[calc(3rem_+_var(--dt-safe-bottom))]">
           {authError && <p role="alert" className="mb-5 rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-sm text-neutral-200">{authError}</p>}
+          <ReminderInbox userId={accountUserId} expanded={section === "intelligence"} onOpen={() => navigate("intelligence")} />
           <div hidden={section !== "intelligence"}>
             <IntelligencePanel active={section === "intelligence"} onWorkspaceChanged={refreshAfterIntelligenceAction} />
           </div>
@@ -1527,7 +1529,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
             </div>
           )}
 
-          {showingTasks ? (
+          {section === "intelligence" || section === "dashboard" ? null : showingTasks ? (
             <section className={`${cardClass} overflow-hidden`}>
               <div className="border-b border-white/10 p-5 sm:p-6">
                 <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">

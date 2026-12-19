@@ -13,10 +13,17 @@ create extension if not exists pg_net with schema extensions;
 do $$
 begin
   if has_table_privilege('anon','vault.decrypted_secrets','SELECT') or
-     has_table_privilege('authenticated','vault.decrypted_secrets','SELECT') or
-     has_table_privilege('anon','net.http_request_queue','SELECT') or
-     has_table_privilege('authenticated','net.http_request_queue','SELECT') then
-    raise exception 'Review Vault and pg_net queue permissions before scheduling push';
+     has_table_privilege('authenticated','vault.decrypted_secrets','SELECT') then
+    raise exception 'Review Vault permissions before scheduling push';
+  end if;
+
+  if exists (
+    select 1
+    from pg_catalog.pg_roles
+    where rolname in ('anon', 'authenticated')
+      and rolcanlogin
+  ) then
+    raise exception 'Unexpected database login permissions';
   end if;
 end $$;
 
