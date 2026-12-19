@@ -1145,6 +1145,24 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
     setTaskMessage("Task updated");
   }
 
+  async function refreshAfterIntelligenceAction(): Promise<boolean> {
+    try {
+      if (taskBusyRef.current || eventBusyRef.current) return false;
+      const [cloudTasks, eventRows] = await Promise.all([
+        readCloudTasks(supabase, accountUserId),
+        readCloudRows(supabase, "calendar_events", accountUserId),
+      ]);
+      if (taskBusyRef.current || eventBusyRef.current) return false;
+      setTasks(cloudTasks);
+      setEvents(eventRows.map(mapCloudEvent));
+      setLoaded(true);
+      setEventsLoaded(true);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function navigate(nextSection: Section) {
     setSection(nextSection);
     setMobileMenuOpen(false);
@@ -1371,7 +1389,7 @@ function Home({ accountEmail, accountUserId, onSignOut, signingOut, authError }:
         <main className="relative mx-auto max-w-7xl pl-[max(1rem,var(--dt-safe-left))] pr-[max(1rem,var(--dt-safe-right))] pb-[calc(9rem_+_var(--dt-safe-bottom))] pt-5 sm:pl-[max(2rem,var(--dt-safe-left))] sm:pr-[max(2rem,var(--dt-safe-right))] sm:pt-9 lg:pb-[calc(3rem_+_var(--dt-safe-bottom))]">
           {authError && <p role="alert" className="mb-5 rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-sm text-neutral-200">{authError}</p>}
           <div hidden={section !== "intelligence"}>
-            <IntelligencePanel active={section === "intelligence"} />
+            <IntelligencePanel active={section === "intelligence"} onWorkspaceChanged={refreshAfterIntelligenceAction} />
           </div>
           {section === "intelligence" ? null : section === "dashboard" ? (
             <div className="space-y-5 sm:space-y-7 dt-enter">

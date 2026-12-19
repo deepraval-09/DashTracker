@@ -1,13 +1,18 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, Sparkles, Plus, X, ShieldCheck, MessageCircle, BookOpen, Target, Brain, Trash2, Pencil, RefreshCw, ChevronUp } from "lucide-react";
+import { ArrowRight, Sparkles, Plus, X, ShieldCheck, MessageCircle, BookOpen, Target, Brain, Trash2, Pencil, RefreshCw, ChevronUp, Copy, CheckCircle2, ListTodo } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
 type Message = { id: string; role: "user" | "assistant"; content: string; sequence?: number };
 type Conversation = { id: string; title: string; updated_at: string };
 type Memory = { id: string; content: string; updated_at: string };
 type Client = ReturnType<typeof createClient>;
+type Action = { id: string; kind: string; payload: Record<string, string | boolean | null>; status: string; created_at: string };
+const actionNames: Record<string,string> = {
+  create_task:"Create task",set_task_status:"Change task status",create_event:"Create calendar event",
+  create_note:"Create note",create_project:"Create project",
+};
 const PAGE_SIZE = 50;
 type StreamEvent = { type: "delta"; text: string } | { type: "done"; truncated?: boolean } | { type: "error"; message: string };
 
@@ -28,12 +33,17 @@ async function readMessages(client: Client, conversationId: string, before?: num
   let query = client.from("dashtracker_ai_messages").select("id,role,content")
     .eq("conversation_id", conversationId).order("id", { ascending: false }).limit(PAGE_SIZE + 1);
   if (before !== undefined) query = query.lt("id", before);
-  const { data, error } = await query;
-  if (error) throw error;
+  const [{ data, error }, actionResult] = await Promise.all([
+    query,
+    client.from("dashtracker_ai_actions").select("id,kind,payload,status,created_at")
+      .eq("conversation_id",conversationId).order("created_at",{ascending:false}).limit(100),
+  ]);
+  if (error || actionResult.error) throw error ?? actionResult.error;
   const rows = (data ?? []) as { id: number; role: Message["role"]; content: string }[];
   return {
     messages: rows.slice(0, PAGE_SIZE).reverse().map(row => ({ id: String(row.id), sequence: row.id, role: row.role, content: row.content })),
     hasMore: rows.length > PAGE_SIZE,
+    actions: (actionResult.data ?? []) as Action[],
   };
 }
 
@@ -54,9 +64,52 @@ function suggestMemory(text: string) {
   return "";
 }
 
-export default function IntelligencePanel({ active }: { active: boolean }) {
+function inlineText(text: string) {
+  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g).map((part,index) =>
+    part.startsWith("**") && part.endsWith("**") && part.length > 4
+      ? <strong key={index} className="font-semibold text-white">{part.slice(2,-2)}</strong>
+      : part.startsWith("`") && part.endsWith("`") && part.length > 2
+      ? <code key={index} className="rounded bg-white/10 px-1 py-0.5 text-[0.95em]">{part.slice(1,-1)}</code>
+      : part);
+}
+function FormattedReply({ content }: {content:string}) {
+  return <div className="space-y-1.5">{content.split(/(```[\s\S]*?(?:```|$))/g).map((block,index)=>{
+    if (block.startsWith("```")) {
+      const code = block.replace(/^```[^\n]*\n?/,"").replace(/```$/,"");
+      return <pre key={index} className="overflow-x-auto rounded-xl border border-white/10 bg-[var(--dt-field)] p-3 text-xs leading-5"><code>{code}</code></pre>;
+    }
+    return <div key={index} className="space-y-1">{block.split("\n").map((line,i)=>{
+      const heading=line.match(/^#{1,6}\s+(.+)/);
+      const bullet=line.match(/^\s*[-*]\s+(.+)/);
+      if(heading) return <p key={i} className="mt-2 font-semibold text-white">{inlineText(heading[1])}</p>;
+      if(bullet) return <div key={i} className="flex gap-2"><span aria-hidden="true">•</span><span className="min-w-0">{inlineText(bullet[1])}</span></div>;
+      return <p key={i} className="min-h-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{inlineText(line)}</p>;
+    })}</div>;
+  })}</div>;
+}
+function ActionCard({action,locked,onResolve}:{action:Action;locked:boolean;onResolve:(id:string,approve:boolean)=>void}) {
+  const p=action.payload;
+  const fields = Object.entries(p).filter(([key,value])=>!["title","task_id","expected_completed"].includes(key) && value!==null && value!=="");
+  const status = action.status==="applied"?"Saved":action.status==="rejected"?"Rejected":action.status==="expired"?"Expired":action.status==="conflict"?"Changed — request again":"Awaiting approval";
+  return <div className="space-y-2 rounded-2xl border border-white/10 bg-[var(--dt-field)] p-4">
+    <div className="flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[var(--accent)]">{actionNames[action.kind]??"Workspace action"}</p><span className="text-xs text-neutral-400">{status}</span></div>
+    <p className="break-words text-sm font-semibold text-white [overflow-wrap:anywhere]">{p.title as string}</p>
+    {fields.length>0 && <dl className="max-h-52 space-y-2 overflow-y-auto text-xs leading-5 text-neutral-300">{fields.map(([key,value])=>
+      <div key={key}><dt className="font-semibold capitalize text-neutral-400">{key.replace(/_/g," ")}</dt><dd className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{typeof value==="boolean"?(value?"Yes":"No"):value}</dd></div>
+    )}</dl>}
+    {action.status==="pending" && <div className="flex flex-wrap gap-2">
+      <button type="button" disabled={locked} onClick={()=>onResolve(action.id,true)} className="flex min-h-11 items-center gap-2 rounded-xl bg-[var(--accent)] px-4 text-xs font-semibold text-[var(--dt-on-accent)] disabled:opacity-40"><CheckCircle2 size={16}/>Approve</button>
+      <button type="button" disabled={locked} onClick={()=>onResolve(action.id,false)} className="min-h-11 rounded-xl border border-white/10 px-4 text-xs text-neutral-200 disabled:opacity-40">Reject</button>
+    </div>}
+  </div>;
+}
+
+export default function IntelligencePanel({ active, onWorkspaceChanged }: { active: boolean; onWorkspaceChanged: () => Promise<boolean> }) {
   const [supabase] = useState(() => createClient());
   const [messages, setMessages] = useState<Message[]>([]);
+  const [actions, setActions] = useState<Action[]>([]);
+  const [workspaceEnabled, setWorkspaceEnabled] = useState(false);
+  const [showResolved, setShowResolved] = useState(false);
   const [chats, setChats] = useState<Conversation[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [chatLimit, setChatLimit] = useState(PAGE_SIZE);
@@ -85,13 +138,14 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
       try {
         const [history, personal] = await Promise.all([readChats(supabase), readMemories(supabase)]);
         const latest = history.chats[0];
-        const thread = latest ? await readMessages(supabase, latest.id) : { messages: [], hasMore: false };
+        const thread = latest ? await readMessages(supabase, latest.id) : { messages: [], hasMore: false, actions: [] };
         if (!alive) return;
         setChats(history.chats);
         setMoreChats(history.hasMore);
         setMemories(personal);
         setConversationId(latest?.id ?? null);
         setMessages(thread.messages);
+      setActions(thread.actions);
         setOlderMessages(thread.hasMore);
         setReady(true);
       } catch {
@@ -123,12 +177,13 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
       const [history, personal] = await Promise.all([readChats(supabase, chatLimit), readMemories(supabase)]);
       const selected = conversationId && history.chats.some(chat => chat.id === conversationId)
         ? conversationId : !ready ? history.chats[0]?.id ?? null : null;
-      const thread = selected ? await readMessages(supabase, selected) : { messages: [], hasMore: false };
+      const thread = selected ? await readMessages(supabase, selected) : { messages: [], hasMore: false, actions: [] };
       setChats(history.chats);
       setMoreChats(history.hasMore);
       setMemories(personal);
       setConversationId(selected);
       setMessages(thread.messages);
+      setActions(thread.actions);
       setOlderMessages(thread.hasMore);
       setReady(true);
     } catch {
@@ -149,6 +204,7 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
       const thread = await readMessages(supabase, id);
       setConversationId(id);
       setMessages(thread.messages);
+      setActions(thread.actions);
       setOlderMessages(thread.hasMore);
       setDraft("");
       setSuggestion("");
@@ -207,6 +263,7 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
       setChats(previous => previous.filter(chat => chat.id !== conversationId));
       setConversationId(null);
       setMessages([]);
+      setActions([]);
       setOlderMessages(false);
       setDraft("");
       setSuggestion("");
@@ -280,7 +337,8 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
       const response = await fetch("/api/ai/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversationId: id, requestId, content }),
+        body: JSON.stringify({ conversationId: id, requestId, content, workspace: workspaceEnabled,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
         signal: abort.signal,
         cache: "no-store",
       });
@@ -327,6 +385,7 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
       try {
         const [thread, history] = await Promise.all([readMessages(supabase, id), readChats(supabase, chatLimit)]);
         setMessages(thread.messages);
+      setActions(thread.actions);
         setOlderMessages(thread.hasMore);
         setChats(history.chats);
         setMoreChats(history.hasMore);
@@ -346,6 +405,32 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
     }
   }
 
+  async function resolveAction(id: string, approve: boolean) {
+    if (locked || operationRef.current) return;
+    operationRef.current = true;
+    setLoading(true);
+    setNotice("");
+    try {
+      const {data,error}=await supabase.rpc("dashtracker_resolve_ai_action",{p_action_id:id,p_approve:approve});
+      if (error || !["applied","rejected","expired","conflict"].includes(data as string)) throw error ?? new Error("Action unavailable");
+      const status=data as string;
+      setActions(previous=>previous.map(action=>action.id===id?{...action,status}:action));
+      if(status==="applied") {
+        const refreshed=await onWorkspaceChanged().catch(()=>false);
+        setNotice(refreshed?"Change saved to DashTracker.":"Change saved. Refresh the dashboard if its view is not up to date.");
+      } else if(status==="conflict") setNotice("The task changed since this proposal. Nothing was updated. Ask again.");
+      else if(status==="expired") setNotice("This proposal expired. Ask Intelligence to prepare it again.");
+      else setNotice("Action rejected. No change was made.");
+    } catch {
+      setNotice("Could not confirm the action result. Refresh before retrying. Pending proposals cannot be applied twice.");
+    } finally { operationRef.current=false;setLoading(false); }
+  }
+
+  async function copyReply(content: string) {
+    try { await navigator.clipboard.writeText(content); setNotice("Reply copied."); }
+    catch { setNotice("Could not copy. You can select and copy the response manually."); }
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void send(draft);
@@ -355,6 +440,7 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
     if (busy || loading || operationRef.current) return;
     setConversationId(null);
     setMessages([]);
+    setActions([]);
     setOlderMessages(false);
     setNotice("");
     setSuggestion("");
@@ -381,6 +467,11 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
 
       {notice && <p role="status" className="rounded-xl border border-white/10 bg-[var(--dt-field)] px-3 py-3 text-sm leading-5 text-neutral-200">{notice}</p>}
       <div className="space-y-3 rounded-[22px] border border-white/10 bg-[var(--dt-surface)] p-3 sm:p-4">
+        <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-white/10 bg-[var(--dt-field)] p-3">
+          <ListTodo size={19} className="mt-0.5 shrink-0 text-[var(--accent)]"/>
+          <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">Workspace access</span><span className="mt-1 block text-xs leading-5 text-neutral-400">Include limited tasks, upcoming events, note titles and projects in AI requests. Writes always require approval.</span></span>
+          <input type="checkbox" aria-label="Enable workspace access" checked={workspaceEnabled} disabled={busy||loading} onChange={event=>setWorkspaceEnabled(event.target.checked)} className="mt-1 h-5 w-5 shrink-0 accent-[var(--accent)]"/>
+        </label>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <select aria-label="Saved conversations" value={conversationId ?? ""} disabled={locked}
             onChange={event => void openChat(event.target.value)}
@@ -461,7 +552,10 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
                     ? "max-w-[88%] whitespace-pre-wrap break-words rounded-[20px] rounded-br-md bg-[var(--dt-raised)] px-4 py-3 text-sm leading-6 text-neutral-100 [overflow-wrap:anywhere]"
                     : "min-w-0 flex-1 whitespace-pre-wrap break-words text-sm leading-7 text-neutral-100 [overflow-wrap:anywhere]"}>
                     {message.role === "assistant" && <p className="mb-1 text-[11px] font-medium text-[var(--accent)]">Intelligence</p>}
-                    {message.content || (busy ? <span className="text-neutral-400" role="status">Thinking…</span> : "")}
+                    {message.content ? message.role === "assistant" ? <>
+                      <FormattedReply content={message.content}/>
+                      {!busy && <button type="button" onClick={()=>void copyReply(message.content)} className="mt-2 inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs text-neutral-400 hover:text-white"><Copy size={14}/>Copy</button>}
+                    </> : message.content : (busy ? <span className="text-neutral-400" role="status">Thinking…</span> : "")}
                   </div>
                 </div>
               ))}
@@ -469,6 +563,14 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
           )}
         </div>
 
+        {actions.length>0 && <div className="space-y-3 border-t border-white/10 p-3 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold">Workspace actions · {actions.filter(action=>action.status==="pending").length} pending</h3>
+            <button type="button" onClick={()=>setShowResolved(value=>!value)} className="text-xs text-[var(--accent)] underline">{showResolved?"Hide resolved":"Show resolved"}</button>
+          </div>
+          {actions.filter(action=>showResolved||action.status==="pending").map(action=><ActionCard key={action.id} action={action} locked={locked} onResolve={(id,approve)=>void resolveAction(id,approve)}/>)}
+          <p className="text-xs leading-5 text-neutral-400">Proposals expire after 24 hours. Only approving a card can save its change.</p>
+        </div>}
         <form onSubmit={submit} className="border-t border-white/10 p-3 sm:p-4">
           {notice && <p className="mb-2 text-xs leading-5 text-neutral-400">{notice}</p>}
           <div className="flex items-end gap-2 rounded-[20px] border border-white/15 bg-[var(--dt-field)] p-2 focus-within:border-[var(--accent)]/60">
@@ -492,7 +594,7 @@ export default function IntelligencePanel({ active }: { active: boolean }) {
 
       <div className="flex items-start gap-2 px-1 text-xs leading-5 text-neutral-400">
         <ShieldCheck size={16} className="mt-0.5 shrink-0"/>
-        <p>Successful conversations and approved memories are saved in your Supabase account. Recent chat and selected memories are sent to Groq to generate replies. Do not share passwords or sensitive data. Deleting a memory does not erase it from saved conversations; delete those conversations separately. Web search, actions and connected apps are not enabled yet.</p>
+        <p>Successful conversations and approved memories are saved in your Supabase account. Recent chat and selected memories are sent to Groq to generate replies. Do not share passwords or sensitive data. Deleting a memory does not erase it from saved conversations; delete those conversations separately. When workspace access is enabled, selected dashboard metadata is also sent to Groq. Turning it off stops new workspace reads, but previously saved chat history can still contain that information. Web search, external apps and reminders are not enabled yet.</p>
       </div>
     </section>
   );
